@@ -28,6 +28,14 @@ npx @hell0beta/music-player-cli --name "Akari" --artist "Soushi Sakiyama" \
   --audio song.m4a --img background.png --palette 1 --open
 ```
 
+Already have a folder with an audio file and a picture in it? Skip the flags:
+
+```sh
+cd ~/Music/akari
+music-player auto          # picture becomes the background
+music-player -c auto       # picture becomes the cover on the disc
+```
+
 ---
 
 ## 📸 Screenshots
@@ -51,6 +59,7 @@ npx @hell0beta/music-player-cli --name "Akari" --artist "Soushi Sakiyama" \
 - 🪟 **Frosted translucent card** – the player plinth uses `backdrop-filter` blur so the room behind it bleeds through
 - 🖼️ **Backdrop & cover art** – full-page background behind the player (dimmed by a gradient veil) and round album art on the disc (vignette-shaded, spinning with the record)
 - 📦 **Single-file output** – audio + images embedded as base64; the whole player is one portable `.html`
+- 🪄 **Auto mode** – `music-player auto` builds from whatever is already in the folder: one audio file, one picture, title from the filename
 - ⌨️ **Keyboard controls** – `Space` play/pause, `←` / `→` seek ±5 seconds
 - 🎨 **Four palettes** – brass & mahogany, blue hour, emerald lounge, burgundy booth (`--palette`, both CLIs)
 - 🔀 **Multi-track** – two or more entries in `TRACKLIST` and prev/next controls with an `X / Y` counter appear automatically
@@ -89,23 +98,66 @@ The generated file lands next to the project as `<song-name-slug>.html` (or wher
 
 ---
 
+## 🪄 Auto mode
+
+Put an audio file and a picture in the same folder, `cd` into it, and let the CLI work out the rest:
+
+```sh
+music-player auto          # picture becomes the page background
+music-player -c auto       # picture becomes the cover on the disc
+music-player -i auto       # same as `music-player auto`
+```
+
+`auto` is just a media source — it fills in the audio, the image and the title, and every other flag still layers on top:
+
+```sh
+music-player auto --palette 2 --shade 0.5 --open
+```
+
+| What happens            | How                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| **Audio**               | The one audio file in the folder. More than one? It stops and lists them.       |
+| **Picture**             | `bg_*` fills the background, `cover_*` fills the disc. With no prefixed picture, a lone image in the folder is used. |
+| **Title**               | The audio filename, cleaned up — `akari_(doxology).m4a` → `Akari (doxology)`.  |
+| **Output**              | Written next to the audio as `<title-slug>.html`.                                |
+
+Each prefix is bound to its own slot, so a folder holding both `bg_room.png` and `cover_album.jpg` fills the background from the first and the disc from the second:
+
+```sh
+cd ~/Music/akari
+ls
+#   akari_(doxology).m4a   bg_room.png   cover_album.jpg
+```
+
+```sh
+music-player auto          # background: bg_room.png,  no cover art
+music-player -c auto       # cover art:  cover_album.jpg, no background
+music-player auto -c auto  # both
+```
+
+Nothing is guessed. If the folder holds several images and none is prefixed, the command stops and prints the candidates instead of picking one. A folder with audio but no picture is fine — you get a note and a player without that image.
+
+Only the current folder is scanned: no subfolders, and the generated `.html` players sitting next to the audio are ignored.
+
+---
+
 ## 🎛️ Options
 
 | Flag        | Description                                                            | Default                       |
 | ----------- | ---------------------------------------------------------------------- | ----------------------------- |
-| `--name`    | **Required.** Track title                                              | —                             |
-| `--audio`   | **Required.** Audio file (`.m4a .mp3 .wav .ogg .aac`), embedded base64 | —                             |
-| `--artist`  | Artist name                                                            | `Unknown Artist`              |
-| `--img`     | Full-page background image (`.png .jpg .webp .gif`), gradient veil applied | none                     |
-| `--cover`   | Album art for the spinning disc (`.jpg .png .webp`), vignette shade applied | none                    |
-| `--shade`   | Backdrop dimming strength, `0..1` — higher = darker                    | `0.72`                        |
-| `--palette` | Palette index `0`–`3`: brass & mahogany, blue hour, emerald lounge, burgundy booth | `0`               |
-| `--out`     | Output file path                                                       | `<music-player>/<slug>.html`  |
+| `--name`    | Track title — **or `-n`**; required unless the audio is `auto`        | audio filename in auto mode   |
+| `--audio`   | **Required.** Audio file (`.m4a .mp3 .wav .ogg .aac`), or `-a auto`   | —                             |
+| `--artist`  | Artist name — or `-A`                                                 | `Unknown Artist`              |
+| `--img`     | Full-page background image (`.png .jpg .webp .gif`), or `-i auto`, gradient veil applied | none |
+| `--cover`   | Album art for the spinning disc (`.jpg .png .webp`), or `-c auto`, vignette shade applied | none |
+| `--shade`   | Backdrop dimming strength, `0..1` — higher = darker — or `-s`         | `0.72`                        |
+| `--palette` | Palette index `0`–`3`: brass & mahogany, blue hour, emerald lounge, burgundy booth — or `-p` | `0` |
+| `--out`     | Output file path — or `-o`                                            | `<music-player>/<slug>.html`, or `<audio folder>/<slug>.html` in auto mode |
 | `--open`    | Open the result in your default browser                                | off                           |
 | `--help`    | Show help                                                              | —                             |
 | `--version` | Show version                                                           | —                             |
 
-`--flag value` and `--flag=value` both work.
+`--flag value` and `--flag=value` both work. Short flags (`-a -n -A -i -c -s -p -o`) mirror the Python CLI.
 
 ---
 
@@ -121,13 +173,22 @@ python music-player.py \
   -s 0.72 -p 0 --open
 ```
 
+Auto mode works here too — the bare `auto` argument, or `auto` as the value of `-a`, `-i`, or `-c`:
+
+```sh
+cd ~/Music/akari
+python /path/to/music-player.py auto        # background
+python /path/to/music-player.py -c auto     # cover art
+```
+
 | Flag         | Description                                        | Default   |
 | ------------ | -------------------------------------------------- | --------- |
-| `-a`         | **Required.** Audio file                           | —         |
+| `auto`       | Bare argument, shorthand for `-a auto -i auto`     | —         |
+| `-a`         | **Required** unless any flag is `auto`; audio file or `auto` | — |
 | `-n`         | Track title                                        | filename  |
 | `-A`         | Artist                                             | `Unknown Artist` |
-| `-i`         | Full-page background image (veil applied)          | none      |
-| `-c`         | Cover art for the disc (vignette applied)          | none      |
+| `-i`         | Full-page background image, or `auto` (veil applied) | none  |
+| `-c`         | Cover art for the disc, or `auto` (vignette applied) | none     |
 | `-s`         | Shade, `0..1`                                      | `0.72`    |
 | `-p`         | Palette `0`–`3` (brass, blue hour, emerald, burgundy) | `0`     |
 | `-o`         | Output path                                        | `<slug>.html` |
@@ -142,7 +203,7 @@ Only dependency: Python 3.
 | File                | Purpose                                                                                                             |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `template.html`     | The engine — markup, styles, playback logic, and the `__TRACKLIST__` marker. Single source of truth for the design.  |
-| `cli.js`            | The `music-player-cli` Node command. Base64-encodes media, fills the marker, writes a finished HTML file.            |
+| `cli.js`            | The `music-player-cli` Node command. Base64-encodes media, fills the marker, writes a finished HTML file. Also owns `auto` discovery. |
 | `cli-usage.txt`     | Help text for `music-player-cli --help`.                                                                            |
 | `package.json`      | Exposes `cli.js` as the `music-player-cli` bin (`music-player` alias).                                              |
 | `music-player.py`   | Python generator with palette support.                                                                              |

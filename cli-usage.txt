@@ -5,34 +5,68 @@ USAGE
                    [--img background.png] [--cover cover.jpg]
                    [--shade 0.6] [--palette 1] [--out player.html] [--open]
 
+  music-player auto          discover audio + backdrop + title in this folder
+  music-player -c auto       discover audio + title, folder image as cover art
+  music-player -i auto       same as `music-player auto`
+
   (music-player is installed as an alias and works the same way.)
 
 REQUIRED
-  --name    Track title
-  --audio   Audio file (.m4a .mp3 .wav .ogg .aac) — embedded as base64
+  --name    Track title (skipped in auto mode — it comes from the filename)
+  --audio   Audio file (.m4a .mp3 .wav .ogg .aac) — embedded as base64.
+            Use `auto` to take the audio from the current folder.
 
 OPTIONAL
-  --artist  Artist name                     (default: "Unknown Artist")
-  --img     Full-page background image (.png .jpg .webp .gif).
-            A dimming gradient veil is laid over it so it stays
-            atmospheric and doesn't compete with the player.
-  --cover   Album art on the spinning disc (.jpg .png .webp).
-            A vignette shade is layered over it for depth.
-  --shade   Backdrop dimming strength, 0..1 (default 0.72).
-            Higher = darker. 0 shows the image nearly undimmed.
-  --palette Palette index 0-3 (default 0):
+  -A,--artist Artist name                   (default: "Unknown Artist")
+  -i,--img   Full-page background image (.png .jpg .webp .gif), or `auto`.
+             A dimming gradient veil is laid over it so it stays
+             atmospheric and doesn't compete with the player.
+  -c,--cover Album art on the spinning disc (.jpg .png .webp), or `auto`.
+             A vignette shade is layered over it for depth.
+  -s,--shade Backdrop dimming strength, 0..1 (default 0.72).
+             Higher = darker. 0 shows the image nearly undimmed.
+  -p,--palette Palette index 0-3 (default 0):
               0 brass & mahogany   1 blue hour
               2 emerald lounge     3 burgundy booth
-  --out     Output file (default: <music-player folder>/<song-name-slug>.html)
-  --open    Open the generated file in your default browser
-  --help    Show this help
-  --version Show version
+  -o,--out   Output file (default: <music-player folder>/<song-name-slug>.html)
+  --open     Open the generated file in your default browser
+  --help     Show this help
+  --version  Show version
+
+  Short flags match the Python CLI: -a -n -A -i -c -s -p -o.
+  `--flag value` and `--flag=value` both work.
+
+AUTO MODE
+  Drop an audio file and a picture in a folder, cd there, and run:
+
+    music-player auto          -> picture becomes the page background
+    music-player -c auto       -> picture becomes the cover on the disc
+
+  In both cases the audio comes from the folder and the title comes from
+  the audio filename (akari_(doxology).m4a -> "Akari (doxology)"). The
+  HTML is written next to the audio. Every other flag still applies, so
+  `music-player auto --palette 2 --shade 0.5 --open` behaves as expected.
+
+  With more than one picture in the folder, name the ones you want:
+    bg_*.png      always the background
+    cover_*.jpg    always the disc art
+  Prefixed names win over unprefixed ones, and each is only used for its
+  own slot — a folder holding both bg_room.png and cover_album.jpg fills
+  the background from the first and the disc from the second. If the
+  choice is still ambiguous the command stops and lists the candidates
+  instead of guessing.
+
+  Only the current folder is scanned (no subfolders, and the generated
+  HTML players next to the audio are ignored). A folder with audio but
+  no image is fine — you get a note and a player without that image.
 
 EXAMPLES
   music-player-cli --name "All I Want for Christmas Is You" \
     --artist "Mariah Carey" --audio "song.m4a" --img "background.png"
 
   music-player-cli --name "Demo" --audio demo.mp3 --cover art.jpg --shade 0.5 --open
+
+  cd ~/Music/akari && music-player auto --palette 1 --open
 
 NOTES
   Base64 embedding inflates files by ~33%; keep source media small

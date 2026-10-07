@@ -9,18 +9,32 @@
                      [--img background.png] [--cover cover.jpg] \
                      [--shade 0.6] [--out player.html]
 
+  Auto mode — discover media in the current folder:
+    music-player auto           audio + backdrop + title, all discovered
+    music-player -c auto        discovered audio/title, discovered cover art
+    music-player -i auto        discovered audio/title, discovered backdrop
+    music-player --cover auto   same as -c auto
+
+  Auto mode scans the current folder only (no recursion). It takes the one
+  audio file it finds and one image: images named bg_* fill the backdrop,
+  images named cover_* fill the disc. With no prefixed image, a single
+  image in the folder is used; several images need a bg_/cover_ prefix or
+  an explicit --img/--cover. The title comes from the audio filename and
+  the output lands next to that audio file.
+
   All options:
-    --name    Track title (required)
+    --name    Track title (required unless audio is auto)
     --artist  Artist name            (default: "Unknown Artist")
-    --audio   Audio file, m4a|mp3|wav|ogg  (required)
-    --img     Full-page background image; a dimming gradient veil is
-              laid over it so it doesn't distract (optional)
-    --cover   Album art for the spinning disc (optional)
-    --shade   Backdrop dimming, 0..1 (default 0.72)
-    --palette Palette index 0..3 (default 0):
+    -a,--audio   Audio file, m4a|mp3|wav|ogg, or `auto`
+    -i,--img     Full-page background image, or `auto`; a dimming gradient
+              veil is laid over it so it doesn't distract (optional)
+    -c,--cover   Album art for the spinning disc, or `auto` (optional)
+    -s,--shade   Backdrop dimming, 0..1 (default 0.72)
+    -p,--palette Palette index 0..3 (default 0):
                 0 brass & mahogany · 1 blue hour
                 2 emerald lounge  · 3 burgundy booth
-    --out     Output HTML path (default: <music-player folder>/<slug>.html)
+    -o,--out     Output HTML path (default: <music-player folder>/<slug>.html,
+              or <audio folder>/<slug>.html in auto mode)
     --open    Open the generated file in the default browser
 
   Install as a global command:  npm link   (run inside the music-player folder)
@@ -107,6 +121,19 @@ const MIME = {
 };
 
 const AUDIOS = Object.keys(MIME).filter(k => MIME[k].startsWith('audio/'));
+const IMAGES = Object.keys(MIME).filter(k => MIME[k].startsWith('image/'));
+
+// Short flags, matching music-player.py's Python CLI.
+const SHORT = {
+  a: 'audio', n: 'name', A: 'artist',
+  i: 'img', c: 'cover', s: 'shade', p: 'palette', o: 'out',
+  h: 'help', v: 'version'
+};
+
+// `auto` as a flag value means "discover this media in the current folder".
+function isAuto(value) {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'auto';
+}
 
 function die(msg) {
   console.error('music-player: ' + msg);
@@ -115,21 +142,46 @@ function die(msg) {
 
 function parseArgs(argv) {
   const flags = {};
+  const positional = [];
+  let endFlags = false;
+
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (!a.startsWith('--')) die(`unexpected argument "${a}"`);
+
+    if (endFlags || !a.startsWith('-') || a === '-') {
+      positional.push(a);
+      continue;
+    }
+    if (a === '--') { endFlags = true; continue; }
+
+    const isLong = a.startsWith('--');
     const eq = a.indexOf('=');
     let key, val;
-    if (eq !== -1) { key = a.slice(2, eq); val = a.slice(eq + 1); }
-    else {
-      key = a.slice(2);
+
+    if (eq !== -1) {
+      key = a.slice(isLong ? 2 : 1, eq);
+      val = a.slice(eq + 1);
+    } else {
+      key = a.slice(isLong ? 2 : 1);
       const next = argv[i + 1];
-      if (next && !next.startsWith('--')) { val = next; i++; }
-      else val = true;
+      // A following token is this flag's value unless it is another flag.
+      if (next !== undefined && (!next.startsWith('-') || /^-\d/.test(next))) {
+        val = next;
+        i++;
+      } else {
+        val = true;
+      }
     }
+
+    if (!isLong) {
+      if (key.length !== 1 || !(key in SHORT)) die(`unknown option "-${key}"`);
+      key = SHORT[key];
+    }
+
     flags[key] = val;
   }
-  return flags;
+
+  return { flags, positional };
 }
 
 function readB64(file, label) {
@@ -151,6 +203,67 @@ function slugify(name) {
     .slice(0, 60) || 'track';
 }
 
+// "akari_(doxology).m4a" -> "Akari (doxology)"
+function titleFromFile(file) {
+  const stem = path.basename(file, path.extname(file));
+  const cleaned = stem.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return 'Untitled';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+// Auto mode looks at the folder itself: no recursion, no dotfiles, and the
+// generated HTML players sitting next to the audio are ignored.
+function listFolder(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (e) {
+    die(`auto mode cannot read folder: ${dir}`);
+  }
+  return entries
+    .filter(d => d.isFile() && !d.name.startsWith('.') && d.name.toLowerCase().slice(-5) !== '.html')
+    .map(d => d.name)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+function filterExt(names, exts) {
+  return names.filter(n => exts.includes(path.extname(n).toLowerCase()));
+}
+
+function quoteAll(names) {
+  return names.map(n => `  ${n}`).join('\n');
+}
+
+function discoverAudio(dir) {
+  const found = filterExt(listFolder(dir), AUDIOS);
+  if (found.length === 0) die(`auto mode found no audio file in ${dir}\nsupported: ${AUDIOS.join(', ')}`);
+  if (found.length > 1) {
+    die(`auto mode found ${found.length} audio files in ${dir} — pass one explicitly:\n${quoteAll(found)}`);
+  }
+  return path.join(dir, found[0]);
+}
+
+// slot is 'backdrop' (bg_) or 'cover' (cover_). Prefixed files win, then a
+// lone unprefixed image; anything ambiguous is an error the user can fix
+// by renaming or by naming the file directly.
+function discoverImage(dir, slot) {
+  const prefix = slot === 'cover' ? 'cover_' : 'bg_';
+  const images = filterExt(listFolder(dir), IMAGES);
+  const prefixed = images.filter(n => n.toLowerCase().startsWith(prefix));
+
+  const candidates = prefixed.length ? prefixed : images;
+  if (candidates.length === 0) return null;
+
+  if (candidates.length > 1) {
+    if (prefixed.length > 1) {
+      die(`auto mode found several ${prefix}* images in ${dir} — keep just one, or pass it with --img/--cover:\n${quoteAll(candidates)}`);
+    }
+    die(`auto mode found several images in ${dir} — rename one to ${prefix}* or pass it with --img/--cover:\n${quoteAll(candidates)}`);
+  }
+
+  return path.join(dir, candidates[0]);
+}
+
 function applyPalette(html, palette) {
   for (const key of Object.keys(palette)) {
     const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -169,7 +282,7 @@ function openInBrowser(file) {
 }
 
 function main() {
-  const flags = parseArgs(process.argv.slice(2));
+  const { flags, positional } = parseArgs(process.argv.slice(2));
 
   if (flags.help || flags.h) {
     console.log(fs.readFileSync(path.join(__dirname, 'cli-usage.txt'), 'utf8'));
@@ -182,10 +295,33 @@ function main() {
     return;
   }
 
-  const name = typeof flags.name === 'string' ? flags.name.trim() : '';
+  // `music-player auto` is the shorthand for --audio auto --img auto;
+  // every other flag still layers on top. Any single `auto` also implies
+  // --audio auto, so `music-player -c auto` needs no --audio at all.
+  const bareAuto = positional.some(isAuto);
+  for (const token of positional) {
+    if (!isAuto(token)) die(`unexpected argument "${token}" — did you mean "auto"?`);
+  }
+  if (bareAuto) {
+    if (flags.audio === undefined) flags.audio = 'auto';
+    if (flags.img === undefined) flags.img = 'auto';
+  } else if (flags.audio === undefined
+    && (isAuto(flags.img) || isAuto(flags.cover))) {
+    flags.audio = 'auto';
+  }
+
+  const autoAudio = isAuto(flags.audio);
+  const autoImg = isAuto(flags.img);
+  const autoCover = isAuto(flags.cover);
+
+  const dir = process.cwd();
+  let audioFile = autoAudio ? discoverAudio(dir) : (typeof flags.audio === 'string' ? flags.audio : '');
+  if (!autoAudio && !audioFile) die('missing required --audio <file> (or "auto" to scan this folder)');
+
+  // Auto also supplies the title when --name is absent.
+  let name = typeof flags.name === 'string' ? flags.name.trim() : '';
+  if (!name && autoAudio) name = titleFromFile(audioFile);
   if (!name) die('missing required --name "Track title"');
-  const audio = typeof flags.audio === 'string' ? flags.audio : '';
-  if (!audio) die('missing required --audio <file>');
 
   const artist = typeof flags.artist === 'string' ? flags.artist : 'Unknown Artist';
   const shadeRaw = flags.shade;
@@ -211,13 +347,33 @@ function main() {
   }
   const palette = PALETTES[paletteIndex];
 
-  const audioSrc = readB64(audio, '--audio');
-  const coverImage = flags.cover ? readB64(flags.cover, '--cover') : '';
+  if (flags.img === true) die('--img requires a file path or "auto"');
+  if (flags.cover === true) die('--cover requires a file path or "auto"');
+
+  // Each image slot resolves independently: `auto` finds bg_* for the
+  // backdrop and cover_* for the disc, and leaves the other alone.
+  const notes = [];
+  let imgFile = '';
+  if (autoImg) {
+    imgFile = discoverImage(dir, 'backdrop') || '';
+    if (!imgFile) notes.push('no image in this folder — building without a backdrop');
+  } else if (typeof flags.img === 'string') {
+    imgFile = flags.img;
+  }
+
+  let coverFile = '';
+  if (autoCover) {
+    coverFile = discoverImage(dir, 'cover') || '';
+    if (!coverFile) notes.push('no image in this folder — building without cover art');
+  } else if (typeof flags.cover === 'string') {
+    coverFile = flags.cover;
+  }
+
+  const audioSrc = readB64(audioFile, '--audio');
+  const coverImage = coverFile ? readB64(coverFile, '--cover') : '';
 
   // --img is the full-page backdrop (dimmed by a gradient veil)
-  const backdropImage = flags.img ? readB64(flags.img, '--img') : '';
-  if (flags.img === true) die('--img requires a file path');
-  if (flags.cover === true) die('--cover requires a file path');
+  const backdropImage = imgFile ? readB64(imgFile, '--img') : '';
 
   const tracks = [{
     title: name,
@@ -243,15 +399,21 @@ function main() {
     .join('\n');
 
   const out = applyPalette(template.replace(marker, 'const TRACKLIST = ' + json + ';'), palette);
+  // Auto mode writes next to the audio it discovered; explicit flags keep
+  // the historic behaviour of writing into the music-player folder.
+  const defaultDir = autoAudio ? path.dirname(path.resolve(audioFile)) : __dirname;
   const outPath = path.resolve(typeof flags.out === 'string' && flags.out
-    ? flags.out : path.join(__dirname, slugify(name) + '.html'));
+    ? flags.out : path.join(defaultDir, slugify(name) + '.html'));
   fs.writeFileSync(outPath, out);
 
   const mb = (fs.statSync(outPath).size / 1024 / 1024).toFixed(2);
+  const note = (auto, file) => (auto ? `${path.basename(file)} (auto)` : path.basename(file));
   console.log(`✔ Created ${outPath} (${mb} MB)`);
+  for (const n of notes) console.log(`  Note: ${n}`);
   console.log(`  Track:   "${name}" — ${artist}`);
-  if (backdropImage) console.log('  Backdrop: yes (gradient veil applied)');
-  if (coverImage) console.log('  Cover art: yes (vignette shade applied)');
+  console.log(`  Audio:   ${note(autoAudio, audioFile)}`);
+  if (backdropImage) console.log(`  Backdrop: ${note(autoImg, imgFile)} (gradient veil applied)`);
+  if (coverImage) console.log(`  Cover art: ${note(autoCover, coverFile)} (vignette shade applied)`);
   console.log(`  Palette:  ${paletteIndex} (${['brass & mahogany', 'blue hour', 'emerald lounge', 'burgundy booth'][paletteIndex]})`);
   console.log('  Open it in any browser — no server needed.');
 
