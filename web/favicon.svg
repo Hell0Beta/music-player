@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="music-player vinyl">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2a2018"/>
+      <stop offset="1" stop-color="#100c09"/>
+    </linearGradient>
+    <radialGradient id="label" cx="0.38" cy="0.32" r="0.8">
+      <stop stop-color="#e4c889"/>
+      <stop offset="1" stop-color="#b58136"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#c79a4b" stroke-opacity=".35"/>
+  <circle cx="31" cy="33" r="21" fill="#090706" stroke="#c79a4b" stroke-width="1.8"/>
+  <circle cx="31" cy="33" r="16.5" fill="none" stroke="#4c3b2a" stroke-width=".7"/>
+  <circle cx="31" cy="33" r="12.5" fill="none" stroke="#5e4933" stroke-width=".7"/>
+  <circle cx="31" cy="33" r="8.5" fill="none" stroke="#4c3b2a" stroke-width=".7"/>
+  <circle cx="31" cy="33" r="7" fill="url(#label)"/>
+  <circle cx="31" cy="33" r="2.1" fill="#17100b"/>
+  <path d="M50 13l-7 12" stroke="#d7b471" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="50" cy="13" r="3" fill="#d7b471"/>
+  <path d="M29 28.5v8.7a3.2 3.2 0 1 1-1.8-2.9V29l6.2-1.4v8.2a3.2 3.2 0 1 1-1.8-2.9" fill="#24170d"/>
+</svg>

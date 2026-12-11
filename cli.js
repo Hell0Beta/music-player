@@ -15,6 +15,15 @@
     music-player -i auto        discovered audio/title, discovered backdrop
     music-player --cover auto   same as -c auto
 
+  Web mode — control a live cliamp queue in the browser:
+    music-player web [folder]   [--port 7331] [--no-open]
+                                [--lan] [--host addr]
+                                [--allow-host name] [--qr|--no-qr]
+                                [--img bg.png] [--cover art.jpg]
+                                [--palette 0..3] [--shade 0..1]
+                                [--config-dir dir] [--cliamp path]
+                                [--no-spawn]
+
   Auto mode scans the current folder only (no recursion). It takes the one
   audio file it finds and one image: images named bg_* fill the backdrop,
   images named cover_* fill the disc. With no prefixed image, a single
@@ -44,63 +53,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { execFile } = require('child_process');
+const { PALETTES, PALETTE_NAMES } = require('./palettes');
 
 const TEMPLATE_PATH = path.join(__dirname, 'template.html');
 const DEFAULT_SHADE = 0.72;
-
-// Same palettes as music-player.py: each sets the :root tokens in
-// template.html (room background, groove/brass hardware, text colors,
-// and the gradient veil strengths) so imagery dimming themes with it.
-const PALETTES = [
-  {  // 0: brass & mahogany (default)
-    '--bg-1': '#1b140f',
-    '--bg-2': '#241b14',
-    '--vinyl': '#100d0a',
-    '--groove': '#2a2119',
-    '--brass': '#c79a4b',
-    '--brass-light': '#e6c789',
-    '--cream': '#f2e9d8',
-    '--muted': '#a9998c',
-    '--veil': '0.72',
-    '--cover-shade': '0.55'
-  },
-  {  // 1: blue hour
-    '--bg-1': '#10141f',
-    '--bg-2': '#161c2c',
-    '--vinyl': '#0a0d16',
-    '--groove': '#1c2438',
-    '--brass': '#5b84c4',
-    '--brass-light': '#9db8e2',
-    '--cream': '#e8ecf5',
-    '--muted': '#8b96ad',
-    '--veil': '0.72',
-    '--cover-shade': '0.55'
-  },
-  {  // 2: emerald lounge
-    '--bg-1': '#0f1712',
-    '--bg-2': '#15211a',
-    '--vinyl': '#0a100c',
-    '--groove': '#1e2c22',
-    '--brass': '#4fa07a',
-    '--brass-light': '#93c9ab',
-    '--cream': '#e9f2ec',
-    '--muted': '#8aa394',
-    '--veil': '0.72',
-    '--cover-shade': '0.55'
-  },
-  {  // 3: burgundy booth
-    '--bg-1': '#1c1013',
-    '--bg-2': '#26181c',
-    '--vinyl': '#120a0d',
-    '--groove': '#2c1d22',
-    '--brass': '#c4576a',
-    '--brass-light': '#e29aa6',
-    '--cream': '#f5eaec',
-    '--muted': '#ad8d94',
-    '--veil': '0.72',
-    '--cover-shade': '0.55'
-  }
-];
 
 const MIME = {
   '.m4a': 'audio/mp4',
@@ -282,6 +238,11 @@ function openInBrowser(file) {
 }
 
 function main() {
+  if (process.argv[2] === 'web') {
+    require('./web/server').main(process.argv.slice(3));
+    return;
+  }
+
   const { flags, positional } = parseArgs(process.argv.slice(2));
 
   if (flags.help || flags.h) {
@@ -414,7 +375,7 @@ function main() {
   console.log(`  Audio:   ${note(autoAudio, audioFile)}`);
   if (backdropImage) console.log(`  Backdrop: ${note(autoImg, imgFile)} (gradient veil applied)`);
   if (coverImage) console.log(`  Cover art: ${note(autoCover, coverFile)} (vignette shade applied)`);
-  console.log(`  Palette:  ${paletteIndex} (${['brass & mahogany', 'blue hour', 'emerald lounge', 'burgundy booth'][paletteIndex]})`);
+  console.log(`  Palette:  ${paletteIndex} (${PALETTE_NAMES[paletteIndex]})`);
   console.log('  Open it in any browser — no server needed.');
 
   if (flags.open) openInBrowser(outPath);

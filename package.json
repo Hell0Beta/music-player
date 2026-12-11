@@ -1,7 +1,7 @@
 {
   "name": "@hell0beta/music-player-cli",
-  "version": "1.2.0",
-  "description": "Generate self-contained vinyl record player HTML files from audio + images",
+  "version": "1.4.0",
+  "description": "Generate self-contained vinyl record players, or control a live cliamp queue in the browser",
   "publishConfig": {
     "access": "public"
   },
@@ -21,10 +21,30 @@
   "engines": {
     "node": ">=14"
   },
+  "scripts": {
+    "test": "node --test web/test/normalize.test.js web/test/images.test.js web/test/art.test.js web/test/store.test.js web/test/engine.test.js web/test/server.test.js web/test/qr.test.js web/test/playback.test.js"
+  },
   "files": [
     "cli.js",
+    "palettes.js",
     "template.html",
-    "cli-usage.txt"
+    "cli-usage.txt",
+    "web/app.js",
+    "web/art.js",
+    "web/engine.js",
+    "web/images.js",
+    "web/index.html",
+    "web/favicon.svg",
+    "web/icon-192.png",
+    "web/icon-512.png",
+    "web/manifest.webmanifest",
+    "web/normalize.js",
+    "web/playback.js",
+    "web/qr.js",
+    "web/qr-terminal.js",
+    "web/server.js",
+    "web/store.js",
+    "web/styles.css"
   ],
   "keywords": [
     "music",
@@ -32,7 +52,9 @@
     "vinyl",
     "html",
     "single-file",
-    "audio"
+    "audio",
+    "web",
+    "cliamp"
   ],
   "license": "MIT"
 }

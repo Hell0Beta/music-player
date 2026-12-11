@@ -98,6 +98,65 @@ The generated file lands next to the project as `<song-name-slug>.html` (or wher
 
 ---
 
+## Web mode
+
+`music-player web` turns a running [cliamp](https://github.com/bjarneo/cliamp) queue into a live vinyl player in your browser. It attaches to cliamp if it is already running; otherwise it starts a headless daemon. Requires **cliamp v2.x**.
+
+```sh
+music-player web
+music-player web "C:\Music" --palette 1 --shade 0.6
+music-player web --img studio.jpg --cover sleeve.jpg --no-open
+```
+
+- Collapsible, searchable queue with lazy-loaded album thumbnails
+- Play/pause, previous/next, scrubber, volume, shuffle, and repeat off/all/one
+- Appearance drawer: four palettes, custom backdrop with dimming, album art or brass-label vinyl, per-track cover overrides, and a fallback cover
+- The terminal QR opens an independent phone player that streams the PC library and owns its transport and volume
+- “Connect phone” opens a QR for a phone remote that controls cliamp playback and volume on the PC
+- Live updates over Server-Sent Events; settings persist in the per-user config directory
+- Binds to `127.0.0.1` by default and requires a same-origin header for mutations
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--port <n>` | `7331` | Port; falls back to a free port if busy |
+| `--no-open` | off | Do not open the browser |
+| `--lan` | off | Bind all interfaces and require a token |
+| `--host <addr>` | `127.0.0.1` | Bind a specific interface or hostname |
+| `--allow-host <name>` | - | Extra `Host` header values; repeat or comma-separate |
+| `--qr` | auto in a terminal | Print a scannable phone QR code |
+| `--no-qr` | - | Suppress the terminal QR code |
+| `--img <file>` | - | Backdrop image |
+| `--cover <file>` | - | Fallback cover for tracks without art |
+| `--palette <0..3>` | `0` | Brass & mahogany, blue hour, emerald lounge, burgundy booth |
+| `--shade <0..1>` | `0.72` | Backdrop dimming |
+| `--config-dir <dir>` | platform config dir | Appearance settings, token, and uploads |
+| `--cliamp <path>` | `cliamp` on PATH | cliamp executable |
+| `--no-spawn` | off | Attach only; never start a daemon |
+
+### Play on a phone
+
+Start LAN mode and open the tokenised URL printed in the terminal:
+
+```sh
+music-player web --lan
+```
+
+The token is stored beside the appearance settings and sets an `HttpOnly` cookie on first visit. Requests are limited to known LAN addresses and the configured host allowlist. The terminal prints a scannable QR code for the independent phone player; use `--no-qr` to suppress it or `--qr` to force it when output is redirected.
+
+The terminal QR opens an independent player: the phone fetches the PC library and streams files, while its transport, seek, shuffle, repeat, mute, and volume act on the phone’s local audio. It selects the first song in the PC queue at 0:00; tap Play once to authorize audio. PC playback changes do not affect it.
+
+On the desktop page, **Connect phone** opens a different QR for a remote control. Scanning that QR makes the phone control cliamp playback and volume on the PC; audio stays on the PC and the phone mirrors the PC state. Use the terminal QR when you want the phone to play independently. Keep the tokenised URL private and use this only on a trusted LAN.
+
+If the phone cannot connect, allow Node.js through Windows Firewall:
+
+```powershell
+New-NetFirewallRule -DisplayName "music-player web 7331" -Direction Inbound -Protocol TCP -LocalPort 7331 -Action Allow -Profile Private,Public
+```
+
+Run that in an Administrator PowerShell. Campus or guest Wi-Fi often blocks device-to-device traffic even with the firewall open; use a phone hotspot or a private tunnel such as Tailscale in that case.
+
+---
+
 ## 🪄 Auto mode
 
 Put an audio file and a picture in the same folder, `cd` into it, and let the CLI work out the rest:

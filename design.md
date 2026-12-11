@@ -116,3 +116,33 @@ room — background browns/blues/greens/burgundies, brass hardware color,
 cream text — never a single accent swap. The gradient veils (`--veil`,
 `--cover-shade`) are palette tokens too, so imagery dimming is part of
 the theme, not a per-file afterthought.
+
+## Web mode
+
+The live web player keeps the same object-first language: a large spinning
+disc, a tonearm that engages only while playing, brass hardware, and one
+warm accent per palette. The queue is a quiet sidebar rather than a media
+library table, so the disc remains the subject.
+
+Two additions follow from the live medium:
+
+- **Cover list**: each queue row gets a small album thumbnail, but the
+  fallback is a brass label with the track's initials, not a generic icon.
+  The design still reads as a shelf of records when artwork is missing.
+- **Appearance drawer**: palette, backdrop, dimming, and vinyl treatment are
+  user-controlled because the queue changes with the listener's library.
+  The four palettes remain complete rooms; the drawer changes tokens, not
+  the layout.
+- **Phone pairing and listening**: on desktop, *Connect phone* opens a
+  restrained QR dialog for a remote control; scanning it mirrors cliamp on
+  the phone and sends play, seek, track, shuffle, repeat, and volume changes
+  back to the PC. Audio stays on the PC. The QR printed in the terminal is a
+  separate pairing flow: it opens an independent phone player that streams
+  the PC library and owns its transport and volume. Both phone modes hide the
+  pairing row so the main transport is the only playback surface.
+- **Web icon**: the favicon and install icons reuse the vinyl object — a dark
+  record, brass rim, centered label, and a tonearm resting at the edge.
+
+The same restraint applies: the now-playing title is the only large type,
+the transport is one primary button plus four quiet controls, and the queue
+uses muted metadata with a single brass active marker.
