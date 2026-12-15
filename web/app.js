@@ -1133,6 +1133,7 @@ async function playTrack(track) {
     playIndex(track.index);
     return;
   }
+  lastJumpAt = Date.now();
   try {
     const data = await api('/api/playlists/' + encodeURIComponent(view.source) + '/play', {
       method: 'POST',
@@ -1368,9 +1369,91 @@ function applyAppearance(next) {
   }
 }
 
+/* ---------- PC playback order ----------
+   cliamp advances through its own queue order. When the list here is shown
+   in another order (sorted, reversed, or a playlist view), Next/Previous and
+   automatic advances step through the shown order instead, by jumping cliamp
+   to the right queue index. With cliamp's shuffle on, cliamp decides. */
+
+let lastJumpAt = 0;
+
+function shownOrderActive(state) {
+  if (localMode || !state || state.shuffle) return false;
+  return !!view.source || view.sort !== 'queue' || view.dir !== 'asc';
+}
+
+function shownPosition(track) {
+  const list = viewTracks || [];
+  if (!track || !list.length) return -1;
+  if (!view.source && Number.isInteger(track.index)) {
+    const byIndex = list.findIndex(t => t.index === track.index && (!track.id || t.id === track.id));
+    if (byIndex >= 0) return byIndex;
+  }
+  return track.id ? list.findIndex(t => t.id === track.id) : -1;
+}
+
+// The neighbour of `track` in the shown list; null when the track is not in
+// it, false when stepping past either end without wrapping.
+function shownNeighbor(track, step, wrap) {
+  const list = viewTracks || [];
+  const pos = shownPosition(track);
+  if (pos < 0) return null;
+  let target = pos + step;
+  if (target < 0 || target >= list.length) {
+    if (!wrap) return false;
+    target = (target + list.length) % list.length;
+  }
+  return list[target] || null;
+}
+
+function queueIndexFor(track) {
+  if (!track) return -1;
+  if (!view.source) return Number.isInteger(track.index) ? track.index : -1;
+  const found = (queue.tracks || []).find(t => t.id === track.id);
+  return found ? found.index : -1;
+}
+
+function remoteStep(step) {
+  if (shownOrderActive(snapshot) && snapshot.track) {
+    if (step < 0 && playbackPosition() > 3) {
+      seekTo(0);
+      return;
+    }
+    const index = queueIndexFor(shownNeighbor(snapshot.track, step, true));
+    if (index >= 0) {
+      lastJumpAt = Date.now();
+      sendControl('playIndex', { index, ifRevision: snapshot.playlistRevision });
+      return;
+    }
+  }
+  sendControl(step > 0 ? 'next' : 'previous');
+}
+
+// Called before a new snapshot replaces `prev`: if cliamp just moved on by
+// itself at the end of a song, steer it to the next song in the shown order.
+function steerAutoAdvance(prev, next) {
+  if (!shownOrderActive(next) || !prev.track || !next.track) return;
+  if (!prev.track.id || !next.track.id || prev.track.id === next.track.id) return;
+  if (prev.state !== 'playing' || Date.now() - lastJumpAt < 3000) return;
+  const reached = positionBase + (performance.now() - positionAt) / 1000;
+  if (!prev.duration || reached < prev.duration - 3) return;
+  const target = shownNeighbor(prev.track, 1, next.repeat === 'all');
+  if (target === null) return;
+  if (target === false) {
+    sendControl('stop', { expectTrack: next.track.id });
+    return;
+  }
+  if (target.id === next.track.id) return;
+  const index = queueIndexFor(target);
+  if (index < 0) return;
+  lastJumpAt = Date.now();
+  sendControl('playIndex', { index, expectTrack: next.track.id });
+}
+
 function setSnapshot(next) {
   if (!next || typeof next !== 'object') return;
   const previousTotal = snapshot ? snapshot.total : null;
+  if (snapshot && !localMode) steerAutoAdvance(snapshot, next);
   snapshot = next;
   if (!localMode) {
     positionBase = Number(next.position) || 0;
@@ -1454,6 +1537,7 @@ function playIndex(index) {
     localPlayTrack((queue.tracks || []).find(track => track.index === index));
     return;
   }
+  lastJumpAt = Date.now();
   sendControl('playIndex', {
     index,
     ifRevision: snapshot ? snapshot.playlistRevision : undefined
@@ -1722,11 +1806,11 @@ function wireEvents() {
   ui.playBtn.addEventListener('click', togglePlayback);
   ui.prevBtn.addEventListener('click', () => {
     if (localMode) localPrevious();
-    else sendControl('previous');
+    else remoteStep(-1);
   });
   ui.nextBtn.addEventListener('click', () => {
     if (localMode) localNext('manual');
-    else sendControl('next');
+    else remoteStep(1);
   });
   ui.shuffleBtn.addEventListener('click', toggleShuffle);
   ui.repeatBtn.addEventListener('click', cycleRepeat);
@@ -1822,8 +1906,8 @@ function wireEvents() {
     } : {
       play: () => sendControl('play'),
       pause: () => sendControl('pause'),
-      previoustrack: () => sendControl('previous'),
-      nexttrack: () => sendControl('next'),
+      previoustrack: () => remoteStep(-1),
+      nexttrack: () => remoteStep(1),
       seekbackward: details => seekBy(-(details.seekOffset || 10)),
       seekforward: details => seekBy(details.seekOffset || 10),
       seekto: details => {

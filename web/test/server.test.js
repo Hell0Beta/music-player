@@ -614,3 +614,35 @@ test('large JSON and static assets are compressed and revalidated', async t => {
   assert.equal(res.status, 304);
   assert.equal(res.body.length, 0);
 });
+
+test('conditional control only acts while the expected track is current', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-expect-'));
+  const store = new AppStore({ configDir: dir });
+  const engine = stubEngine();
+  const server = createServer({ engine, store, art: { async getForPath() { return null; } }, log: () => {} });
+  const port = await listen(server);
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const post = body => request(port, 'POST', '/api/control', {
+    headers: {
+      Origin: 'http://127.0.0.1:' + port,
+      Host: '127.0.0.1:' + port,
+      'X-Music-Player': '1',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(body)
+  });
+  await request(port, 'GET', '/api/state');
+  const current = trackId(SNAPSHOT.track.path);
+
+  let res = await post({ action: 'playIndex', index: 1, expectTrack: 'ffffffffffffffffffffffff' });
+  assert.equal(res.status, 200);
+  assert.equal(JSON.parse(res.body).skipped, true);
+  assert.equal(engine.calls.length, 0);
+
+  res = await post({ action: 'playIndex', index: 1, expectTrack: current });
+  assert.equal(JSON.parse(res.body).skipped, false);
+  assert.deepEqual(engine.calls.map(c => c.action), ['playIndex']);
+});

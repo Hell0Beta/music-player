@@ -768,6 +768,13 @@ function createServer(options) {
   }
 
   let queueLoading = null;
+  let controlChain = Promise.resolve();
+
+  function serialControl(task) {
+    const next = controlChain.then(task, task);
+    controlChain = next.catch(() => {});
+    return next;
+  }
 
   // Several SSE clients get the same "queue changed" broadcast at once; share
   // one cliamp listing between them instead of spawning one per request.
@@ -1111,6 +1118,27 @@ function createServer(options) {
       try {
         const body = await readJson(req);
         const action = String(body.action || '');
+        if (typeof body.expectTrack === 'string' && body.expectTrack) {
+          // Conditional jump: only act if that track is still the current
+          // one. Every open browser may try to steer an automatic track
+          // change into its shown order; the first wins, the rest no-op.
+          const outcome = await serialControl(async () => {
+            const current = currentState && currentState.track ? currentState.track.id : '';
+            if (current !== body.expectTrack) return null;
+            const out = await engine.control(action, body);
+            if (out.snapshot) handleSnapshot(out.snapshot);
+            else {
+              try { handleSnapshot(await engine.state()); } catch (err) {}
+            }
+            return out;
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            skipped: !outcome,
+            result: outcome ? outcome.result : null,
+            state: currentState
+          });
+        }
         const { result, snapshot } = await engine.control(action, body);
         // Jumping to a queue index does not change the queue itself; a real
         // queue change bumps playlist_revision and handleSnapshot refreshes.
