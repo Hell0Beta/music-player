@@ -103,8 +103,8 @@ beneath — the same "present enough to discover, quiet enough to forget"
 stance as storytime's page controls.
 
 ### The CLI as part of the design
-`music-player.py` (mirroring storytime.py) and the optional `music-player-cli`
-Node command exist so the artifact stays hand-made even when generated:
+`music-player.py` (mirroring storytime.py) and the optional
+`music-player build` Node command exist so the artifact stays hand-made even when generated:
 they only *fill in* the `TRACKLIST` data and optionally retheme the
 `:root` palette tokens inside `template.html` — they never touch the
 engine, the layout, or the type. One template, one marker
@@ -134,7 +134,7 @@ Two additions follow from the live medium:
   The four palettes remain complete rooms; the drawer changes tokens, not
   the layout.
 - **Phone pairing and listening**: on desktop, *Connect phone* opens a
-  restrained QR dialog for a remote control; scanning it mirrors cliamp on
+  restrained QR dialog for a remote control; scanning it mirrors the PC player on
   the phone and sends play, seek, track, shuffle, repeat, and volume changes
   back to the PC. Audio stays on the PC. The QR printed in the terminal is a
   separate pairing flow: it opens an independent phone player that streams

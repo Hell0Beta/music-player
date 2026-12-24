@@ -16,7 +16,8 @@ function defaultSettings() {
     vinylStyle: 'art',
     background: null,
     fallbackCover: null,
-    covers: {}
+    covers: {},
+    source: ''
   };
 }
 
@@ -91,6 +92,7 @@ class AppStore {
     if (raw.vinylStyle === 'art' || raw.vinylStyle === 'label') {
       out.vinylStyle = raw.vinylStyle;
     }
+    if (typeof raw.source === 'string') out.source = raw.source;
     if (validFilename(raw.background) && this.assetExists(raw.background)) {
       out.background = raw.background;
     }
@@ -150,6 +152,13 @@ class AppStore {
     }
     if (changed) this.save();
     return this.settings;
+  }
+
+  // The music folder to reopen when none is given.
+  setSource(source) {
+    if (this.settings.source === source) return;
+    this.settings.source = source;
+    this.save();
   }
 
   writeAsset(prefix, buffer, ext) {

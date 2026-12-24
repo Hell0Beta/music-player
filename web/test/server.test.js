@@ -6,7 +6,6 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
-const { pathToFileURL } = require('url');
 
 const {
   createServer,
@@ -22,64 +21,84 @@ const {
   parseByteRange,
   interfaceRank,
   networkUrls,
-  insideRoot,
-  cliampArtFile
+  pickSource
 } = require('../server');
 const { AppStore } = require('../store');
 const { trackId } = require('../normalize');
+const { Library } = require('../library');
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64'
 );
 
-const SNAPSHOT = {
-  revision: 4,
-  playlist_revision: 2,
-  state: 'playing',
-  track: {
-    title: 'Test Tone',
-    artist: 'OpenCode',
-    album: 'Fixtures',
-    path: 'C:\\Music\\Test Tone.mp3'
-  },
-  position: 4.2,
-  duration: 30,
-  volume: -12,
-  seekable: true,
-  shuffle: false,
-  repeat: 'Off',
-  index: 0,
-  total: 2
-};
+async function setup(t, names, options) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-server-'));
+  const music = path.join(dir, 'music');
+  fs.mkdirSync(music);
+  for (const name of names) fs.writeFileSync(path.join(music, name), 'audio');
+  const store = new AppStore({ configDir: path.join(dir, 'config') });
+  const library = new Library({ source: music, dir: store.dir });
+  await library.scan();
+  await library.tagsReady;
+  const server = createServer(Object.assign({
+    library,
+    store,
+    art: { async getForPath() { return null; } },
+    log: () => {}
+  }, options));
+  const port = await listen(server);
+  t.after(async () => {
+    const closed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections();
+    await closed;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const mutate = (method, pathname, body) => request(port, method, pathname, {
+    headers: {
+      Origin: 'http://127.0.0.1:' + port,
+      Host: '127.0.0.1:' + port,
+      'X-Music-Player': '1',
+      'Content-Type': 'application/json'
+    },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  return { library, music, port, mutate, id: name => trackId(path.join(music, name)) };
+}
 
-function stubEngine() {
-  const engine = {
-    live: true,
-    calls: [],
-    subscribe(handlers) { this.handlers = handlers; },
-    status() {
-      return { available: true, mode: 'attached', version: 'v2.4.1', live: true };
-    },
-    async state() { return SNAPSHOT; },
-    async listQueue() {
-      return {
-        total: 2,
-        index: 0,
-        truncated: false,
-        tracks: [
-          { title: 'Test Tone', artist: 'OpenCode', album: 'Fixtures', path: SNAPSHOT.track.path, index: 0 },
-          { title: 'Second Tone', artist: 'OpenCode', album: 'Fixtures', path: 'C:\\Music\\Second Tone.mp3', index: 1 }
-        ]
+// Opens the event stream; `next(name)` resolves with the next such event.
+function events(t, port, query) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/events' + query }, res => {
+      const seen = [];
+      const waiting = [];
+      let buffer = '';
+      const settle = () => {
+        for (let i = 0; i < waiting.length; i++) {
+          const at = seen.findIndex(item => item.event === waiting[i].name);
+          if (at === -1) continue;
+          waiting.splice(i--, 1)[0].done(seen.splice(at, 1)[0].data);
+        }
       };
-    },
-    async control(action, body) {
-      this.calls.push({ action, body });
-      return { result: { ok: true }, snapshot: SNAPSHOT };
-    },
-    close() {}
-  };
-  return engine;
+      res.on('data', chunk => {
+        buffer += chunk;
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop();
+        for (const block of blocks) {
+          const match = block.match(/^event: (.+)\ndata: (.+)$/);
+          if (match) seen.push({ event: match[1], data: JSON.parse(match[2]) });
+        }
+        settle();
+      });
+      res.on('error', () => {});
+      resolve({
+        next: name => new Promise(done => { waiting.push({ name, done }); settle(); }),
+        close: () => req.destroy()
+      });
+    });
+    req.on('error', reject);
+    t.after(() => req.destroy());
+  });
 }
 
 function request(port, method, pathname, options) {
@@ -119,17 +138,17 @@ test('parseWebArgs handles defaults and flags', () => {
   assert.equal(defaults.open, true);
 
   const flags = parseWebArgs(['--no-open', '--port=7400', '--palette', '2',
-    '--shade', '0.4', '--no-spawn']);
+    '--shade', '0.4']);
   assert.equal(flags.open, false);
   assert.equal(flags.port, 7400);
   assert.equal(flags.palette, 2);
   assert.equal(flags.shade, 0.4);
-  assert.equal(flags.noSpawn, true);
 
   assert.throws(() => parseWebArgs(['--port', '99999']), /port/);
   assert.throws(() => parseWebArgs(['--palette', '9']), /palette/);
   assert.throws(() => parseWebArgs(['--shade', '2']), /shade/);
   assert.throws(() => parseWebArgs(['--wat']), /unknown option/);
+  assert.throws(() => parseWebArgs(['--no-spawn']), /unknown option/);
 
   const lan = parseWebArgs(['--lan', '--allow-host', 'phone.lan,tablet.lan', '--no-qr']);
   assert.equal(lan.host, '0.0.0.0');
@@ -157,20 +176,13 @@ test('LAN URLs carry the phone pairing mode', () => {
   assert.deepEqual(networkUrls(7331, '192.168.1.50', ''), ['http://192.168.1.50:7331']);
 });
 
-test('hostname and art path helpers are local-only', () => {
+test('hostname helpers are local-only', () => {
   assert.equal(hostnameOf('127.0.0.1:7331'), '127.0.0.1');
   assert.equal(hostnameOf('localhost:3000'), 'localhost');
   assert.equal(hostnameOf('[::1]:7331'), '::1');
   assert.equal(isLocalHostname('127.0.0.1'), true);
   assert.equal(isLocalHostname('::1'), true);
   assert.equal(isLocalHostname('example.com'), false);
-
-  const root = path.join(os.tmpdir(), 'mp-art-root');
-  const file = path.join(root, 'album-art', 'a.jpg');
-  assert.equal(insideRoot(file, [root]), true);
-  assert.equal(insideRoot(path.join(os.tmpdir(), 'elsewhere', 'a.jpg'), [root]), false);
-  assert.equal(cliampArtFile(pathToFileURL(file).href, [root]), file);
-  assert.equal(cliampArtFile(pathToFileURL(path.join(os.tmpdir(), 'x.jpg')).href, [root]), null);
 
   assert.equal(normalizeHostname('[::1]:7331'), '::1');
   assert.equal(normalizeHostname('Example.COM:80'), 'example.com');
@@ -190,18 +202,14 @@ test('hostname and art path helpers are local-only', () => {
   assert.match(cookie, /^mp_auth=abc; Path=\/; HttpOnly; SameSite=Lax/);
 });
 
-test('HTTP API serves state, queue, art, controls, and uploads', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-server-'));
-  const store = new AppStore({ configDir: dir });
-  const engine = stubEngine();
-  const art = {
-    async getForPath() { return { buffer: PNG, mime: 'image/png', source: 'embedded' }; }
-  };
-  const server = createServer({ engine, store, art, log: () => {} });
-  const port = await listen(server);
-  t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
+test('the last folder is reopened when none is given', () => {
+  assert.equal(pickSource('/given', os.tmpdir()), '/given');
+  assert.equal(pickSource('', os.tmpdir()), os.tmpdir());
+});
+
+test('HTTP API serves the library, art, and uploads', async t => {
+  const { port, id } = await setup(t, ['One.mp3', 'Two.mp3'], {
+    art: { async getForPath() { return { buffer: PNG, mime: 'image/png', source: 'embedded' }; } }
   });
 
   let res = await request(port, 'GET', '/');
@@ -232,11 +240,12 @@ test('HTTP API serves state, queue, art, controls, and uploads', async t => {
 
   res = await request(port, 'GET', '/api/health');
   assert.equal(res.status, 200);
-  assert.equal(JSON.parse(res.body).engine.mode, 'attached');
+  assert.equal(JSON.parse(res.body).total, 2);
+  assert.equal(JSON.parse(res.body).source, 'music');
 
   res = await request(port, 'GET', '/api/state');
   assert.equal(res.status, 200);
-  assert.equal(JSON.parse(res.body).track.title, 'Test Tone');
+  assert.equal(JSON.parse(res.body).state, 'stopped');
 
   res = await request(port, 'GET', '/api/queue');
   assert.equal(res.status, 200);
@@ -244,8 +253,7 @@ test('HTTP API serves state, queue, art, controls, and uploads', async t => {
   assert.equal(queue.tracks.length, 2);
   assert.equal(queue.tracks[0].index, 0);
 
-  const coverId = trackId(SNAPSHOT.track.path);
-  res = await request(port, 'GET', '/api/cover/' + coverId);
+  res = await request(port, 'GET', '/api/cover/' + id('One.mp3'));
   assert.equal(res.status, 200);
   assert.equal(res.headers['content-type'], 'image/png');
   assert.deepEqual(res.body, PNG);
@@ -256,17 +264,6 @@ test('HTTP API serves state, queue, art, controls, and uploads', async t => {
     body: JSON.stringify({ action: 'toggle' })
   });
   assert.equal(res.status, 403);
-
-  res = await request(port, 'POST', '/api/control', {
-    headers: {
-      Origin: origin,
-      'X-Music-Player': '1',
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({ action: 'volume', value: -20 })
-  });
-  assert.equal(res.status, 200);
-  assert.equal(engine.calls[0].action, 'volume');
 
   res = await request(port, 'POST', '/api/appearance/background', {
     headers: { Origin: origin, 'X-Music-Player': '1', 'Content-Type': 'image/png' },
@@ -303,43 +300,12 @@ test('HTTP API serves state, queue, art, controls, and uploads', async t => {
 });
 
 test('audio endpoint streams local files with byte ranges', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-audio-'));
-  const file = path.join(dir, 'tone.mp3');
+  const { library, music, port, id: idOf } = await setup(t, ['tone.mp3']);
   const audio = Buffer.alloc(256);
   for (let i = 0; i < audio.length; i++) audio[i] = i;
-  fs.writeFileSync(file, audio);
-
-  const snapshot = Object.assign({}, SNAPSHOT, {
-    track: Object.assign({}, SNAPSHOT.track, { path: file }),
-    total: 1,
-    index: 0,
-    duration: audio.length
-  });
-  const engine = {
-    subscribe(handlers) { this.handlers = handlers; },
-    status() { return { available: true, mode: 'attached', version: 'v2.4.1', live: true }; },
-    async state() { return snapshot; },
-    async listQueue() {
-      return {
-        total: 1,
-        index: 0,
-        truncated: false,
-        tracks: [Object.assign({ index: 0 }, snapshot.track)]
-      };
-    },
-    async control() { return { result: { ok: true }, snapshot }; },
-    close() {}
-  };
-  const store = new AppStore({ configDir: dir });
-  const art = { async getForPath() { return null; } };
-  const server = createServer({ engine, store, art, log: () => {} });
-  const port = await listen(server);
-  t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  const id = trackId(file);
+  fs.writeFileSync(path.join(music, 'tone.mp3'), audio);
+  assert.equal(library.tracks.length, 1);
+  const id = idOf('tone.mp3');
   let res = await request(port, 'GET', '/api/audio/' + id);
   assert.equal(res.status, 200);
   assert.equal(res.headers['content-type'], 'audio/mpeg');
@@ -371,21 +337,8 @@ test('audio endpoint streams local files with byte ranges', async t => {
 });
 
 test('phone pairing returns the tokenised URL and QR SVG', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-phone-'));
   const token = 'pairing-token-for-tests';
-  const server = createServer({
-    engine: stubEngine(),
-    store: new AppStore({ configDir: dir }),
-    art: { async getForPath() { return null; } },
-    host: '192.168.1.50',
-    token,
-    log: () => {}
-  });
-  const port = await listen(server);
-  t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  const { port } = await setup(t, [], { host: '192.168.1.50', token });
 
   let res = await request(port, 'GET', '/api/phone?token=' + token);
   assert.equal(res.status, 200);
@@ -403,42 +356,15 @@ test('phone pairing returns the tokenised URL and QR SVG', async t => {
 });
 
 test('phone pairing is unavailable without LAN access', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-nolan-'));
-  const server = createServer({
-    engine: stubEngine(),
-    store: new AppStore({ configDir: dir }),
-    art: { async getForPath() { return null; } },
-    log: () => {}
-  });
-  const port = await listen(server);
-  t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  const { port } = await setup(t, []);
 
   const res = await request(port, 'GET', '/api/phone');
   assert.equal(res.status, 409);
 });
 
 test('token auth protects LAN API requests and sets a cookie', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-auth-'));
-  const store = new AppStore({ configDir: dir });
-  const engine = stubEngine();
-  const art = { async getForPath() { return null; } };
   const token = 'secret-token-for-tests';
-  const server = createServer({
-    engine,
-    store,
-    art,
-    log: () => {},
-    token,
-    allowedHosts: new Set(['127.0.0.1'])
-  });
-  const port = await listen(server);
-  t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  const { port } = await setup(t, [], { token, allowedHosts: new Set(['127.0.0.1']) });
 
   let res = await request(port, 'GET', '/api/health');
   assert.equal(res.status, 401);
@@ -471,141 +397,93 @@ test('token auth protects LAN API requests and sets a cookie', async t => {
 });
 
 test('playlist API maps ids to known paths and broadcasts changes', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-playlists-'));
-  const store = new AppStore({ configDir: dir });
-  const engine = stubEngine();
-  const lists = { Mix: [{ title: 'Second Tone', path: 'C:\\Music\\Second Tone.mp3', index: 0 }] };
-  Object.assign(engine, {
-    isReadonlyPlaylist: name => name === 'Recently Played',
-    async listPlaylists() {
-      return Object.keys(lists).map(name => ({ name, count: lists[name].length, readonly: false }));
-    },
-    async showPlaylist(name) {
-      if (!lists[name]) {
-        const err = new Error('playlist "' + name + '" not found');
-        err.code = 'NOT_FOUND';
-        throw err;
-      }
-      return lists[name];
-    },
-    async createPlaylist(name, paths) {
-      lists[name] = paths.map((p, index) => ({ title: p, path: p, index }));
-      return { name };
-    },
-    async addToPlaylist(name, paths) {
-      for (const p of paths) lists[name].push({ title: p, path: p, index: lists[name].length });
-      return { name, added: paths.length, skipped: 0 };
-    },
-    async removeFromPlaylist(name, index) {
-      lists[name].splice(index, 1);
-      return { name };
-    },
-    async deletePlaylist(name) {
-      delete lists[name];
-      return { name };
-    },
-    async loadPlaylist(name) {
-      this.calls.push({ action: 'load', body: name });
-      return { name };
-    }
-  });
-  const art = { async getForPath() { return null; } };
-  const server = createServer({ engine, store, art, log: () => {} });
-  const port = await listen(server);
-  t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  const mutate = (method, pathname, body) => request(port, method, pathname, {
-    headers: {
-      Origin: 'http://127.0.0.1:' + port,
-      Host: '127.0.0.1:' + port,
-      'X-Music-Player': '1',
-      'Content-Type': 'application/json'
-    },
-    body: body ? JSON.stringify(body) : undefined
-  });
-
-  let res = await request(port, 'GET', '/api/playlists');
-  assert.equal(res.status, 200);
-  assert.deepEqual(JSON.parse(res.body).playlists, [{ name: 'Mix', count: 1, readonly: false }]);
-
-  res = await request(port, 'GET', '/api/playlists/Mix');
-  assert.equal(res.status, 200);
-  let data = JSON.parse(res.body);
-  assert.equal(data.tracks[0].title, 'Second Tone');
-  assert.equal(data.tracks[0].id, trackId('C:\\Music\\Second Tone.mp3'));
-  assert.equal(data.tracks[0].added, 0);
-  assert.match(data.tracks[0].audio, /^\/api\/audio\//);
-
-  res = await request(port, 'GET', '/api/playlists/Nope');
-  assert.equal(res.status, 404);
+  const { port, mutate, id } = await setup(t, ['One.mp3', 'Two.mp3']);
+  const stream = await events(t, port, '');
+  const titles = async name => JSON.parse((await request(port, 'GET', '/api/playlists/' + name)).body)
+    .tracks.map(track => track.title);
 
   // Mutations need the same-origin header like every other write.
-  res = await request(port, 'POST', '/api/playlists', { body: '{}' });
+  let res = await request(port, 'POST', '/api/playlists', { body: '{}' });
   assert.equal(res.status, 403);
 
-  await request(port, 'GET', '/api/queue');
-  const firstId = trackId(SNAPSHOT.track.path);
   res = await mutate('POST', '/api/playlists', {
-    name: 'Fresh',
-    ids: [firstId, 'ffffffffffffffffffffffff', '../../etc/passwd']
+    name: 'Mix',
+    ids: [id('Two.mp3'), 'f'.repeat(24), '../../etc/passwd']
   });
   assert.equal(res.status, 200);
-  assert.deepEqual(lists.Fresh.map(t => t.path), [SNAPSHOT.track.path]);
+  assert.deepEqual(await stream.next('playlists'), { changed: 'Mix' });
+  assert.deepEqual(await titles('Mix'), ['Two']);
 
-  res = await mutate('POST', '/api/playlists/Fresh/tracks', { ids: ['not-an-id'] });
+  res = await request(port, 'GET', '/api/playlists');
+  assert.deepEqual(JSON.parse(res.body).playlists, [{ name: 'Mix', count: 1 }]);
+  assert.equal((await request(port, 'GET', '/api/playlists/Nope')).status, 404);
+
+  res = await mutate('POST', '/api/playlists/Mix/tracks', { ids: ['not-an-id'] });
   assert.equal(res.status, 400);
-  res = await mutate('POST', '/api/playlists/Fresh/tracks', { ids: [trackId('C:\\Music\\Second Tone.mp3')] });
-  assert.equal(res.status, 200);
-  assert.equal(lists.Fresh.length, 2);
+  res = await mutate('POST', '/api/playlists/Mix/tracks', { ids: [id('One.mp3')] });
+  assert.equal(JSON.parse(res.body).added, 1);
+  assert.deepEqual(await titles('Mix'), ['Two', 'One']);
 
-  res = await mutate('DELETE', '/api/playlists/Fresh/tracks/0');
-  assert.equal(res.status, 200);
-  assert.deepEqual(lists.Fresh.map(t => t.path), ['C:\\Music\\Second Tone.mp3']);
+  assert.equal((await mutate('DELETE', '/api/playlists/Mix/tracks/0')).status, 200);
+  assert.deepEqual(await titles('Mix'), ['One']);
+  assert.equal((await mutate('DELETE', '/api/playlists/Mix')).status, 200);
+  assert.equal((await request(port, 'GET', '/api/playlists/Mix')).status, 404);
+});
 
-  res = await mutate('POST', '/api/playlists/Mix/play', { index: 0 });
-  assert.equal(res.status, 200);
-  assert.deepEqual(engine.calls.slice(-2).map(c => c.action), ['load', 'playIndex']);
+test('a remote follows and controls the PC tab', async t => {
+  const { port, mutate, id } = await setup(t, ['One.mp3']);
+  const next = { action: 'next' };
+  assert.equal((await mutate('POST', '/api/control', next)).status, 409);
 
-  res = await mutate('DELETE', '/api/playlists/Fresh');
-  assert.equal(res.status, 200);
-  assert.equal(lists.Fresh, undefined);
+  const remote = await events(t, port, '');
+  assert.equal((await remote.next('status')).playerOpen, false);
+  await remote.next('state');
+
+  const tab = await events(t, port, '?player=testtab1');
+  assert.equal((await tab.next('status')).reportHere, true);
+  assert.equal((await remote.next('status')).playerOpen, true);
+
+  assert.equal((await mutate('POST', '/api/control', next)).status, 200);
+  assert.deepEqual(await tab.next('command'), next);
+  assert.equal((await mutate('POST', '/api/control', { action: 'format' })).status, 400);
+
+  await mutate('POST', '/api/player', {
+    player: 'testtab1', state: 'playing', track: id('One.mp3'), position: 3, duration: 90, volume: 40
+  });
+  const state = await remote.next('state');
+  assert.equal(state.track.title, 'One');
+  assert.equal(state.state, 'playing');
+  assert.equal(state.volumePercent, 40);
+  assert.ok(state.position >= 3);
+
+  tab.close();
+  assert.equal((await remote.next('state')).state, 'stopped');
+  assert.equal((await remote.next('status')).playerOpen, false);
+});
+
+test('new songs are announced to open pages', async t => {
+  const { library, music, port } = await setup(t, ['One.mp3']);
+  const stream = await events(t, port, '');
+  const { playlistRevision } = await stream.next('queue-meta');
+  fs.writeFileSync(path.join(music, 'Two.mp3'), 'audio');
+  await library.scan();
+  assert.deepEqual(await stream.next('queue'), { refresh: true });
+  const queue = JSON.parse((await request(port, 'GET', '/api/queue')).body);
+  assert.equal(queue.total, 2);
+  assert.notEqual(queue.playlistRevision, playlistRevision);
 });
 
 test('large JSON and static assets are compressed and revalidated', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-gzip-'));
-  const store = new AppStore({ configDir: dir });
-  const engine = stubEngine();
-  const many = Array.from({ length: 400 }, (_, i) => ({
-    title: 'Song ' + i, artist: 'Artist', album: 'Album', path: 'C:\\Music\\' + i + '.mp3', index: i
-  }));
-  let listings = 0;
-  engine.listQueue = async () => {
-    listings++;
-    await new Promise(resolve => setTimeout(resolve, 20));
-    return { total: many.length, index: 0, truncated: false, tracks: many };
-  };
-  const server = createServer({ engine, store, art: { async getForPath() { return null; } }, log: () => {} });
-  const port = await listen(server);
-  t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  const names = Array.from({ length: 200 }, (_, i) => 'Song ' + i + '.mp3');
+  const { port } = await setup(t, names);
+  let res = await request(port, 'GET', '/api/queue');
+  assert.equal(res.headers['content-encoding'], undefined);
+  assert.equal(JSON.parse(res.body).tracks.length, 200);
+  res = await request(port, 'GET', '/api/queue', { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(res.headers['content-encoding'], 'gzip');
+  assert.equal(JSON.parse(require('zlib').gunzipSync(res.body)).tracks.length, 200);
 
-  // Concurrent refreshes share one cliamp listing.
-  const both = await Promise.all([
-    request(port, 'GET', '/api/queue?refresh=1'),
-    request(port, 'GET', '/api/queue?refresh=1', { headers: { 'Accept-Encoding': 'gzip' } })
-  ]);
-  assert.equal(listings, 1);
-  assert.equal(both[0].headers['content-encoding'], undefined);
-  assert.equal(JSON.parse(both[0].body).tracks.length, 400);
-  assert.equal(both[1].headers['content-encoding'], 'gzip');
-  const zlib = require('zlib');
-  assert.equal(JSON.parse(zlib.gunzipSync(both[1].body)).tracks.length, 400);
-
-  let res = await request(port, 'GET', '/app.js', { headers: { 'Accept-Encoding': 'gzip' } });
+  res = await request(port, 'GET', '/app.js', { headers: { 'Accept-Encoding': 'gzip' } });
   assert.equal(res.status, 200);
   assert.equal(res.headers['content-encoding'], 'gzip');
   const etag = res.headers.etag;
@@ -613,36 +491,4 @@ test('large JSON and static assets are compressed and revalidated', async t => {
   res = await request(port, 'GET', '/app.js', { headers: { 'If-None-Match': etag } });
   assert.equal(res.status, 304);
   assert.equal(res.body.length, 0);
-});
-
-test('conditional control only acts while the expected track is current', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-expect-'));
-  const store = new AppStore({ configDir: dir });
-  const engine = stubEngine();
-  const server = createServer({ engine, store, art: { async getForPath() { return null; } }, log: () => {} });
-  const port = await listen(server);
-  t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  const post = body => request(port, 'POST', '/api/control', {
-    headers: {
-      Origin: 'http://127.0.0.1:' + port,
-      Host: '127.0.0.1:' + port,
-      'X-Music-Player': '1',
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body)
-  });
-  await request(port, 'GET', '/api/state');
-  const current = trackId(SNAPSHOT.track.path);
-
-  let res = await post({ action: 'playIndex', index: 1, expectTrack: 'ffffffffffffffffffffffff' });
-  assert.equal(res.status, 200);
-  assert.equal(JSON.parse(res.body).skipped, true);
-  assert.equal(engine.calls.length, 0);
-
-  res = await post({ action: 'playIndex', index: 1, expectTrack: current });
-  assert.equal(JSON.parse(res.body).skipped, false);
-  assert.deepEqual(engine.calls.map(c => c.action), ['playIndex']);
 });

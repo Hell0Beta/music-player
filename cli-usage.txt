@@ -1,22 +1,29 @@
-music-player-cli — build a self-contained record-player HTML file
+music-player — play a folder in the browser, or build a single-file player
 
-USAGE
-  music-player-cli --name "Song" --artist "Artist" --audio song.mp3
-                   [--img background.png] [--cover cover.jpg]
-                   [--shade 0.6] [--palette 1] [--out player.html] [--open]
+COMMANDS
+  music-player [folder|file]   Live web player (see WEB MODE), e.g.
+                               `music-player .` for the current folder
+  music-player build ...       Build a self-contained record-player HTML file
+  music-player auto            Build from the media in the current folder
+  music-player web ...         Explicit form of the default command
 
-  music-player auto          discover audio + backdrop + title in this folder
-  music-player -c auto       discover audio + title, folder image as cover art
-  music-player -i auto       same as `music-player auto`
+  (music-player-cli is the same program under another name. To open a folder
+  called build, auto or web, write it as ./build.)
 
-  (music-player is installed as an alias and works the same way.)
+BUILD
+  music-player build --name "Song" --artist "Artist" --audio song.mp3
+                     [--img background.png] [--cover cover.jpg]
+                     [--shade 0.6] [--palette 1] [--out player.html] [--open]
 
-REQUIRED
+  music-player build -c auto   discover audio + title, folder image as cover art
+  music-player build -i auto   same as `music-player auto`
+
+BUILD: REQUIRED
   --name    Track title (skipped in auto mode — it comes from the filename)
   --audio   Audio file (.m4a .mp3 .wav .ogg .aac) — embedded as base64.
             Use `auto` to take the audio from the current folder.
 
-OPTIONAL
+BUILD: OPTIONAL
   -A,--artist Artist name                   (default: "Unknown Artist")
   -i,--img   Full-page background image (.png .jpg .webp .gif), or `auto`.
              A dimming gradient veil is laid over it so it stays
@@ -39,8 +46,8 @@ OPTIONAL
 AUTO MODE
   Drop an audio file and a picture in a folder, cd there, and run:
 
-    music-player auto          -> picture becomes the page background
-    music-player -c auto       -> picture becomes the cover on the disc
+    music-player auto            -> picture becomes the page background
+    music-player build -c auto   -> picture becomes the cover on the disc
 
   In both cases the audio comes from the folder and the title comes from
   the audio filename (akari_(doxology).m4a -> "Akari (doxology)"). The
@@ -61,11 +68,12 @@ AUTO MODE
   no image is fine — you get a note and a player without that image.
 
 WEB MODE
-  music-player web [folder|file] [options]
+  music-player [folder|file] [options]
 
-  Attaches to a running cliamp instance and serves a live vinyl player in
-  the browser. If cliamp is not running, a headless daemon is started.
-  Requires cliamp v2.x.
+  Plays a folder of music (subfolders included) as a live vinyl player in
+  the browser. Without a folder, the last one you opened is used, then your
+  Music folder. New songs appear while it runs. Audio plays in the browser
+  tab, so keep that tab open while you listen.
 
   --port <n>          Port (default: 7331; falls back if busy)
   --no-open           Do not open the browser automatically
@@ -78,14 +86,12 @@ WEB MODE
   --cover <file>      Fallback cover for tracks without embedded art
   --palette <0..3>    Palette index (same four palettes as above)
   --shade <0..1>      Background dimming (default: 0.72)
-  --config-dir <dir>  Where appearance settings and uploads are stored
-  --cliamp <path>     cliamp executable (default: cliamp on PATH)
-  --no-spawn          Attach only; never start a daemon
+  --config-dir <dir>  Where settings, playlists, and uploads live
   -h, --help          Show web-mode help
   -v, --version       Show the music-player version
 
   The web UI adds a collapsible searchable queue, live transport controls,
-  volume, shuffle/repeat, and an Appearance drawer for palettes, a custom
+  volume, shuffle/repeat, playlists, and an Appearance drawer for palettes, a custom
   backdrop, and per-track or fallback vinyl covers. Settings persist in
   %APPDATA%\music-player\web (Windows) or the XDG config directory.
 
@@ -93,7 +99,7 @@ WEB MODE
   code. That terminal QR opens an independent phone player: it uses the PC
   library and file stream, but its transport, volume, seek, shuffle, and
   repeat do not affect the PC. The desktop "Connect phone" QR is a remote:
-  it controls cliamp playback and volume on the PC, with audio staying on the
+  it controls playback and volume on the PC, with audio staying on the
   PC. Audio is streamed directly with byte-range seeking; no transcoding is
   performed. The token is stored in the config directory, and Host/Origin
   allowlists protect the API. Allow Node.js through the Windows
@@ -101,15 +107,16 @@ WEB MODE
   device-to-device traffic.
 
 EXAMPLES
-  music-player web
-  music-player web --lan
-  music-player web "C:\Music" --palette 1 --shade 0.6
-  music-player web --img studio.jpg --cover sleeve.jpg --no-open
+  music-player
+  music-player .
+  music-player --lan
+  music-player "C:\Music" --palette 1 --shade 0.6
+  music-player --img studio.jpg --cover sleeve.jpg --no-open
 
-  music-player-cli --name "All I Want for Christmas Is You" \
+  music-player build --name "All I Want for Christmas Is You" \
     --artist "Mariah Carey" --audio "song.m4a" --img "background.png"
 
-  music-player-cli --name "Demo" --audio demo.mp3 --cover art.jpg --shade 0.5 --open
+  music-player build --name "Demo" --audio demo.mp3 --cover art.jpg --shade 0.5 --open
 
   cd ~/Music/akari && music-player auto --palette 1 --open
 

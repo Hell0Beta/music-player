@@ -1,7 +1,5 @@
 'use strict';
 
-const VOLUME_MIN = -50;
-const VOLUME_MAX = 6;
 const MAX_UPLOAD = 8 * 1024 * 1024;
 
 const $ = id => document.getElementById(id);
@@ -152,7 +150,11 @@ const touchDevice = (navigator.maxTouchPoints || 0) > 0 &&
   window.matchMedia('(pointer: coarse)').matches;
 const requestedPhoneMode = new URLSearchParams(window.location.search).get('mode');
 const remotePhone = touchDevice && requestedPhoneMode === 'remote';
-const localMode = touchDevice && !remotePhone;
+// Everything except the phone remote plays audio itself. Desktop tabs on the
+// PC also report what they play, so a phone remote can follow and steer them.
+const localMode = !remotePhone;
+const playerId = touchDevice ? '' : Math.random().toString(36).slice(2) + Date.now().toString(36);
+const deviceName = touchDevice ? 'this phone' : 'this computer';
 
 const local = {
   track: null,
@@ -168,11 +170,21 @@ const local = {
   lastVolume: 100,
   history: [],
   started: false,
-  // Phone playback follows the list the track was picked from (queue or a
-  // playlist), in the sort order shown at the time.
+  blocked: false,
+  failures: 0,
+  // Playback follows the list the track was picked from (queue or a
+  // playlist), in the sort order it was shown in.
   source: '',
+  sort: view.sort,
+  dir: view.dir,
   list: null
 };
+
+let canReport = false;
+let reportBusy = false;
+let reportQueued = false;
+let lastReportKey = '';
+let playerOpen = false;
 
 function localList() {
   return local.list || queue.tracks || [];
@@ -187,16 +199,6 @@ function clamp(value, min, max) {
   const n = Number(value);
   if (!isFinite(n)) return min;
   return Math.min(max, Math.max(min, n));
-}
-
-function dbToPercent(db) {
-  return Math.round(((clamp(db, VOLUME_MIN, VOLUME_MAX) - VOLUME_MIN) /
-    (VOLUME_MAX - VOLUME_MIN)) * 100);
-}
-
-function percentToDb(percent) {
-  return Math.round((VOLUME_MIN + (clamp(percent, 0, 100) / 100) *
-    (VOLUME_MAX - VOLUME_MIN)) * 10) / 10;
 }
 
 function formatTime(seconds) {
@@ -242,6 +244,7 @@ function localDuration() {
 }
 
 function localPosition() {
+  if (local.pendingSeek && ui.phoneAudio.readyState < 1) return local.pendingSeek;
   const position = Number(ui.phoneAudio.currentTime);
   return Number.isFinite(position) ? Math.max(0, position) : 0;
 }
@@ -266,17 +269,118 @@ function storedLocalVolume() {
   return isFinite(value) ? clamp(value, 0, 100) : 100;
 }
 
+function showVolume(percent) {
+  ui.volume.value = String(percent);
+  ui.volumeLabel.textContent = percent === 0 ? 'Muted' : percent + '%';
+  ui.muteBtn.classList.toggle('is-muted', percent === 0);
+  setRangeFill(ui.volume, percent);
+}
+
 function setLocalVolume(value, persist) {
   const percent = Math.round(clamp(value, 0, 100));
   local.volume = percent;
   if (percent > 0) local.lastVolume = percent;
   ui.phoneAudio.volume = percent / 100;
-  ui.volume.value = String(percent);
-  ui.volumeLabel.textContent = percent === 0 ? 'Muted' : percent + '%';
-  ui.muteBtn.classList.toggle('is-muted', percent === 0);
-  setRangeFill(ui.volume, percent);
+  showVolume(percent);
   if (persist) {
     try { localStorage.setItem('mp-phone-volume', String(percent)); } catch (err) {}
+  }
+  reportPlayer();
+}
+
+/* ---------- reporting to the phone remote ---------- */
+
+function playerReport() {
+  return {
+    player: playerId,
+    state: localPlaying() ? 'playing' : (local.track ? 'paused' : 'stopped'),
+    track: local.trackId,
+    duration: localDuration(),
+    volume: local.volume,
+    shuffle: local.shuffle,
+    repeat: local.repeat,
+    index: Math.max(0, local.position),
+    total: localList().length,
+    blocked: local.blocked
+  };
+}
+
+// Sends the player state when something other than the position changed; the
+// remote counts the seconds itself. `force` is for seeks and reconnects.
+async function reportPlayer(force) {
+  if (!canReport) return;
+  if (force) lastReportKey = '';
+  if (reportBusy) {
+    reportQueued = true;
+    return;
+  }
+  const report = playerReport();
+  const key = JSON.stringify(report);
+  if (key === lastReportKey) return;
+  lastReportKey = key;
+  reportBusy = true;
+  try {
+    await api('/api/player', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign(report, { position: localPosition() }))
+    });
+  } catch (err) {
+    lastReportKey = '';
+  } finally {
+    reportBusy = false;
+  }
+  if (reportQueued) {
+    reportQueued = false;
+    reportPlayer();
+  }
+}
+
+async function runCommand(command) {
+  switch (command.action) {
+    case 'play': localPlay(); break;
+    case 'pause': localPause(); break;
+    case 'toggle': togglePlayback(); break;
+    case 'next': localNext('manual'); break;
+    case 'previous': localPrevious(); break;
+    case 'seek': localSeek(command.value); break;
+    case 'volume': setLocalVolume(command.value, true); break;
+    case 'shuffle': setShuffle(command.value); break;
+    case 'repeat': setRepeat(command.value); break;
+    case 'report': reportPlayer(true); break;
+    case 'playTrack': {
+      let tracks = sourceList(command.source);
+      if (!tracks) {
+        const data = await api('/api/playlists/' + encodeURIComponent(command.source));
+        tracks = data.tracks || [];
+      }
+      const track = tracks.find(item => item.id === command.id);
+      if (track) localPlayFrom(track, command.source, command.sort, command.dir, tracks);
+      break;
+    }
+    default: break;
+  }
+}
+
+/* ---------- resuming after a reload ---------- */
+
+function saveSession() {
+  if (!localMode || !local.track) return;
+  try {
+    localStorage.setItem('mp-session', JSON.stringify({
+      id: local.trackId,
+      position: localPosition(),
+      shuffle: local.shuffle,
+      repeat: local.repeat
+    }));
+  } catch (err) {}
+}
+
+function loadSession() {
+  try {
+    return JSON.parse(localStorage.getItem('mp-session') || 'null') || {};
+  } catch (err) {
+    return {};
   }
 }
 
@@ -287,14 +391,14 @@ function updateQueueHint(connection) {
       ? 'Remote: PC offline'
       : state === 'connecting' || state === 'reconnecting'
         ? 'Remote: connecting to PC'
-        : (snapshot ? 'Remote: controlling this PC' : 'Remote: waiting for PC');
+        : (playerOpen ? 'Remote: controlling the PC' : 'Open music-player on the PC first');
     return;
   }
   ui.queueHint.textContent = state === 'offline'
-    ? (localMode ? 'PC library offline' : 'cliamp is offline')
-    : (localMode
-      ? (localPlaying() ? 'Playing on this phone' : 'Tap a track to play on this phone')
-      : 'Click a track to play');
+    ? 'Library offline'
+    : localPlaying()
+      ? 'Playing on ' + deviceName
+      : (touchDevice ? 'Tap a track to play on this phone' : 'Click a track to play');
 }
 
 function updateDeviceUi() {
@@ -312,7 +416,7 @@ function updateDeviceUi() {
   ui.phoneListen.title = 'Scan a QR code to control this PC from your phone';
   ui.phoneHint.hidden = false;
   ui.phoneHint.textContent = 'Use your phone as a remote for this PC';
-  ui.volume.setAttribute('aria-label', 'PC volume');
+  ui.volume.setAttribute('aria-label', 'Volume');
 }
 
 function localPlay() {
@@ -329,16 +433,14 @@ function localPlay() {
   if (promise && promise.catch) {
     promise.catch(err => {
       if (err && err.name === 'AbortError') return;
+      // Anything else also fires the audio element's error event, handled there.
       if (err && err.name === 'NotAllowedError') {
         local.wantPlay = false;
+        local.blocked = true;
         if (Date.now() - phoneErrorAt > 10000) {
           phoneErrorAt = Date.now();
-          toast('Tap play to start audio on this phone.', true);
+          toast('Press play here once to allow sound on ' + deviceName + '.', true);
         }
-      } else if (Date.now() - phoneErrorAt > 10000) {
-        phoneErrorAt = Date.now();
-        local.wantPlay = false;
-        toast('Phone audio could not play this track.', true);
       }
       updateNowPlaying();
     });
@@ -441,6 +543,7 @@ function localPrevious() {
       local.pendingSeek = null;
     }
     updateProgress();
+    reportPlayer(true);
     return;
   }
   const tracks = localList();
@@ -455,31 +558,59 @@ function localPrevious() {
   setLocalTrack(tracks[previous], true);
 }
 
-function localPlayTrack(track) {
+function localPlayFrom(track, source, sort, dir, tracks) {
   if (!track) return;
-  if (local.source !== view.source) {
+  if (local.source !== source) {
     local.history = [];
   } else if (local.shuffle) {
     localPushHistory(localQueuePosition());
   }
-  local.source = view.source;
-  local.list = viewTracks;
+  local.source = source;
+  local.sort = sort;
+  local.dir = dir;
+  local.list = sortTracks(tracks, sort, dir);
   setLocalTrack(track, true);
+}
+
+function sourceList(name) {
+  if (!name) return queue.tracks || [];
+  return playlistView && playlistView.name === name ? playlistView.tracks : null;
+}
+
+// Keeps the list being played in step with new songs, edits, and sorting.
+function rebuildLocalList() {
+  if (!localMode) return;
+  const tracks = sourceList(local.source);
+  if (!tracks) return;
+  local.list = sortTracks(tracks, local.sort, local.dir);
+  localQueuePosition();
+}
+
+function adoptShownSort() {
+  if (!localMode || local.source !== view.source) return;
+  local.sort = view.sort;
+  local.dir = view.dir;
+  local.history = [];
+  rebuildLocalList();
 }
 
 function syncLocalTrack() {
   if (!localMode || !queue.tracks.length) return;
-  if (!local.source) {
-    local.list = view.source ? sortTracks(queue.tracks, view.sort, view.dir) : null;
-  }
+  rebuildLocalList();
   const tracks = localList();
   if (!local.track) {
-    if (tracks.length) setLocalTrack(tracks[0], false);
+    const session = loadSession();
+    const last = tracks.find(track => track.id === session.id);
+    local.shuffle = !!session.shuffle;
+    if (session.repeat === 'all' || session.repeat === 'one') local.repeat = session.repeat;
+    setLocalTrack(last || tracks[0], false);
+    if (last && session.position > 0) local.pendingSeek = Number(session.position);
     return;
   }
   const position = tracks.findIndex(track => track && track.id === local.trackId);
   if (position < 0) return;
   local.position = position;
+  local.track = tracks[position];
   if (Number.isInteger(tracks[position].index)) {
     local.index = tracks[position].index;
   }
@@ -494,6 +625,7 @@ function localSeek(seconds) {
     local.pendingSeek = null;
   }
   updateProgress();
+  reportPlayer(true);
 }
 
 function setPhoneDialogOpen(open) {
@@ -635,16 +767,15 @@ function setConnection(status) {
     : connection === 'connecting' ? 'Connecting'
       : connection === 'reconnecting' ? 'Reconnecting'
         : 'Offline';
-  if (s.version) {
-    ui.engineLabel.textContent = 'cliamp ' + s.version;
-    ui.engineStatus.textContent = localMode
-      ? 'This phone - local audio'
-      : remotePhone
-        ? 'This phone - PC remote'
-        : 'cliamp ' + s.version + (s.mode ? ' - ' + s.mode : '');
+  if (s.source) {
+    ui.engineLabel.textContent = s.source;
+    ui.engineLabel.title = 'Playing from ' + s.source;
   }
+  if (s.playerOpen !== undefined) playerOpen = !!s.playerOpen;
+  ui.engineStatus.textContent = remotePhone
+    ? 'Remote for the PC'
+    : 'Plays on ' + deviceName;
   updateQueueHint(connection);
-  if (s.error) console.warn('cliamp:', s.error);
 }
 
 function setCover(src) {
@@ -680,7 +811,7 @@ function updateDisc() {
 
 function updateMediaSession(track) {
   if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
-  if ((!localMode && !remotePhone) || !track || !track.title) {
+  if (!track || !track.title) {
     navigator.mediaSession.metadata = null;
     navigator.mediaSession.playbackState = 'none';
     return;
@@ -702,13 +833,11 @@ function updateNowPlaying() {
   const track = currentTrack() || { title: 'Nothing playing', artist: '', album: '' };
   ui.trackTitle.textContent = track.title || 'Nothing playing';
   ui.trackArtist.textContent = track.artist || 'Unknown artist';
-  ui.trackAlbum.textContent = track.album || (localMode ? 'PC library' : 'cliamp queue');
+  ui.trackAlbum.textContent = track.album || 'Music library';
   ui.labelInitial.textContent = initialOf(track.title);
   document.title = track.title && track.title !== 'Nothing playing'
     ? track.title + ' · music-player'
-    : (localMode
-      ? 'music-player · this phone'
-      : (remotePhone ? 'music-player · PC remote' : 'music-player · cliamp'));
+    : (remotePhone ? 'music-player · PC remote' : 'music-player');
 
   const playing = localMode ? localPlaying() : !!(snapshot && snapshot.state === 'playing');
   ui.playerCard.classList.toggle('is-playing', !!playing);
@@ -736,25 +865,9 @@ function updateNowPlaying() {
   ui.scrubber.max = String(duration || 0);
 
   if (!volumeDragging && Date.now() > volumeQuietUntil) {
-    if (localMode) {
-      const percent = local.volume;
-      ui.volume.value = String(percent);
-      setRangeFill(ui.volume, percent);
-      ui.volumeLabel.textContent = percent === 0 ? 'Muted' : percent + '%';
-      ui.muteBtn.classList.toggle('is-muted', percent === 0);
-    } else {
-      const percent = snapshot && Number.isFinite(snapshot.volumePercent)
-        ? snapshot.volumePercent
-        : dbToPercent(snapshot ? snapshot.volumeDb : 0);
-      ui.volume.value = String(percent);
-      setRangeFill(ui.volume, percent);
-      const db = percentToDb(percent);
-      ui.volumeLabel.textContent = percent === 0
-        ? 'Muted'
-        : (db > 0 ? '+' : '') + db.toFixed(0) + ' dB';
-      ui.muteBtn.classList.toggle('is-muted', percent === 0);
-      if (percent > 0) lastVolumePercent = percent;
-    }
+    const percent = localMode ? local.volume : (snapshot ? snapshot.volumePercent : 100);
+    showVolume(percent);
+    if (!localMode && percent > 0) lastVolumePercent = percent;
   }
 
   const total = localMode ? localList().length : (snapshot ? snapshot.total : queue.total);
@@ -771,6 +884,7 @@ function updateNowPlaying() {
   updateActiveRows();
   updateDeviceUi();
   updateMediaSession(track);
+  reportPlayer();
 }
 
 function snippetDuration() {
@@ -779,15 +893,8 @@ function snippetDuration() {
 }
 
 function isActiveTrack(track) {
-  if (!track) return false;
-  if (localMode) {
-    return !!local.trackId && local.source === view.source && track.id === local.trackId;
-  }
-  if (view.source) {
-    const current = currentTrack();
-    return !!(current && current.id && current.id === track.id);
-  }
-  return track.index === currentIndex();
+  const current = currentTrack();
+  return !!(track && current && current.id && current.id === track.id);
 }
 
 function setRowState(row, track, active) {
@@ -820,13 +927,8 @@ function sortTracks(list, sort, dir) {
   return MusicPlayback.sortTracks(list, sort, dir, collator);
 }
 
-function sourceTracks() {
-  if (!view.source) return queue.tracks || [];
-  return playlistView && playlistView.name === view.source ? playlistView.tracks : null;
-}
-
 function currentViewTracks() {
-  const tracks = sourceTracks();
+  const tracks = sourceList(view.source);
   if (!tracks) return null;
   const key = view.source + '\u0000' + view.sort + '\u0000' + view.dir + '\u0000' + dataVersion;
   if (sortedCache.key !== key) {
@@ -863,10 +965,6 @@ function renderQueue() {
     return;
   }
   viewTracks = tracks;
-  if (localMode && local.source === view.source && local.list !== tracks) {
-    local.list = tracks;
-    localQueuePosition();
-  }
   filteredTracks = query ? tracks.filter(track => searchText(track).includes(query)) : tracks;
 
   const noun = n => n + (n === 1 ? ' song' : ' songs');
@@ -882,7 +980,7 @@ function renderQueue() {
         ? 'This playlist is empty. Use + on a song to add it.'
         : queue.truncated
           ? 'Showing the first ' + queue.tracks.length + ' songs.'
-          : 'The queue is empty. Add music in cliamp.');
+          : 'No music found. Add songs to the folder and they show up here.');
     return;
   }
 
@@ -993,7 +1091,7 @@ function buildRow(track, pos) {
   const action = document.createElement('button');
   action.type = 'button';
   action.className = 'track-action';
-  const removing = !!(view.source && playlistView && !playlistView.readonly);
+  const removing = !!(view.source && playlistView);
   action.dataset.action = removing ? 'remove' : 'add';
   action.setAttribute('aria-label', removing ? 'Remove from playlist' : 'Add to playlist');
   action.title = removing ? 'Remove from playlist' : 'Add to playlist';
@@ -1053,6 +1151,7 @@ function setSort(sort) {
   saveView();
   updateLibraryBar();
   ui.tracklist.scrollTop = 0;
+  adoptShownSort();
   renderQueue();
 }
 
@@ -1060,6 +1159,7 @@ function toggleSortDir() {
   view.dir = view.dir === 'desc' ? 'asc' : 'desc';
   saveView();
   updateLibraryBar();
+  adoptShownSort();
   renderQueue();
 }
 
@@ -1109,10 +1209,10 @@ async function loadPlaylistView(name) {
     if (view.source !== name) return;
     playlistView = {
       name,
-      readonly: !!data.readonly,
       tracks: Array.isArray(data.tracks) ? data.tracks : []
     };
     dataVersion++;
+    if (local.source === name) rebuildLocalList();
     renderQueue();
     if (localMode) updateNowPlaying();
   } catch (err) {
@@ -1124,30 +1224,12 @@ async function loadPlaylistView(name) {
 
 /* ---------- playlists ---------- */
 
-async function playTrack(track) {
+function playTrack(track) {
   if (localMode) {
-    localPlayTrack(track);
+    localPlayFrom(track, view.source, view.sort, view.dir, sourceList(view.source) || []);
     return;
   }
-  if (!view.source) {
-    playIndex(track.index);
-    return;
-  }
-  lastJumpAt = Date.now();
-  try {
-    const data = await api('/api/playlists/' + encodeURIComponent(view.source) + '/play', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ index: track.index })
-    });
-    if (data.state) setSnapshot(data.state);
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
-function editablePlaylists() {
-  return playlists.filter(playlist => !playlist.readonly);
+  sendControl('playTrack', { id: track.id, source: view.source, sort: view.sort, dir: view.dir });
 }
 
 function findPlaylist(name) {
@@ -1171,10 +1253,6 @@ async function addToPlaylist(name, ids) {
 async function createPlaylist(name, ids) {
   const existing = findPlaylist(name);
   if (existing) {
-    if (existing.readonly) {
-      toast('"' + existing.name + '" is managed by cliamp.', true);
-      return;
-    }
     await addToPlaylist(existing.name, ids);
     return;
   }
@@ -1192,7 +1270,7 @@ async function createPlaylist(name, ids) {
 }
 
 async function removeFromPlaylist(track) {
-  if (!playlistView || playlistView.readonly) return;
+  if (!playlistView) return;
   const name = playlistView.name;
   try {
     await api('/api/playlists/' + encodeURIComponent(name) + '/tracks/' + track.index, {
@@ -1242,7 +1320,7 @@ function openPopover(mode, anchor, track) {
   const items = [];
   if (mode === 'add') {
     ui.popoverTitle.textContent = 'Add “' + track.title + '” to';
-    for (const playlist of editablePlaylists()) {
+    for (const playlist of playlists) {
       items.push(popoverButton(playlist.name, String(playlist.count), () => {
         closePopover();
         addToPlaylist(playlist.name, [track.id]);
@@ -1257,7 +1335,7 @@ function openPopover(mode, anchor, track) {
         closePopover();
         setSource('');
       }));
-      if (playlistView && !playlistView.readonly) {
+      if (playlistView) {
         items.push(popoverButton('Delete “' + view.source + '”', '', () => {
           closePopover();
           deleteCurrentPlaylist();
@@ -1369,102 +1447,18 @@ function applyAppearance(next) {
   }
 }
 
-/* ---------- PC playback order ----------
-   cliamp advances through its own queue order. When the list here is shown
-   in another order (sorted, reversed, or a playlist view), Next/Previous and
-   automatic advances step through the shown order instead, by jumping cliamp
-   to the right queue index. With cliamp's shuffle on, cliamp decides. */
-
-let lastJumpAt = 0;
-
-function shownOrderActive(state) {
-  if (localMode || !state || state.shuffle) return false;
-  return !!view.source || view.sort !== 'queue' || view.dir !== 'asc';
-}
-
-function shownPosition(track) {
-  const list = viewTracks || [];
-  if (!track || !list.length) return -1;
-  if (!view.source && Number.isInteger(track.index)) {
-    const byIndex = list.findIndex(t => t.index === track.index && (!track.id || t.id === track.id));
-    if (byIndex >= 0) return byIndex;
-  }
-  return track.id ? list.findIndex(t => t.id === track.id) : -1;
-}
-
-// The neighbour of `track` in the shown list; null when the track is not in
-// it, false when stepping past either end without wrapping.
-function shownNeighbor(track, step, wrap) {
-  const list = viewTracks || [];
-  const pos = shownPosition(track);
-  if (pos < 0) return null;
-  let target = pos + step;
-  if (target < 0 || target >= list.length) {
-    if (!wrap) return false;
-    target = (target + list.length) % list.length;
-  }
-  return list[target] || null;
-}
-
-function queueIndexFor(track) {
-  if (!track) return -1;
-  if (!view.source) return Number.isInteger(track.index) ? track.index : -1;
-  const found = (queue.tracks || []).find(t => t.id === track.id);
-  return found ? found.index : -1;
-}
-
-function remoteStep(step) {
-  if (shownOrderActive(snapshot) && snapshot.track) {
-    if (step < 0 && playbackPosition() > 3) {
-      seekTo(0);
-      return;
-    }
-    const index = queueIndexFor(shownNeighbor(snapshot.track, step, true));
-    if (index >= 0) {
-      lastJumpAt = Date.now();
-      sendControl('playIndex', { index, ifRevision: snapshot.playlistRevision });
-      return;
-    }
-  }
-  sendControl(step > 0 ? 'next' : 'previous');
-}
-
-// Called before a new snapshot replaces `prev`: if cliamp just moved on by
-// itself at the end of a song, steer it to the next song in the shown order.
-function steerAutoAdvance(prev, next) {
-  if (!shownOrderActive(next) || !prev.track || !next.track) return;
-  if (!prev.track.id || !next.track.id || prev.track.id === next.track.id) return;
-  if (prev.state !== 'playing' || Date.now() - lastJumpAt < 3000) return;
-  const reached = positionBase + (performance.now() - positionAt) / 1000;
-  if (!prev.duration || reached < prev.duration - 3) return;
-  const target = shownNeighbor(prev.track, 1, next.repeat === 'all');
-  if (target === null) return;
-  if (target === false) {
-    sendControl('stop', { expectTrack: next.track.id });
-    return;
-  }
-  if (target.id === next.track.id) return;
-  const index = queueIndexFor(target);
-  if (index < 0) return;
-  lastJumpAt = Date.now();
-  sendControl('playIndex', { index, expectTrack: next.track.id });
-}
-
+// What the PC tab is playing, for the phone remote.
 function setSnapshot(next) {
-  if (!next || typeof next !== 'object') return;
-  const previousTotal = snapshot ? snapshot.total : null;
-  if (snapshot && !localMode) steerAutoAdvance(snapshot, next);
-  snapshot = next;
-  if (!localMode) {
-    positionBase = Number(next.position) || 0;
-    positionAt = performance.now();
-    if (next.duration && positionBase > next.duration) positionBase = next.duration;
+  if (localMode || !next || typeof next !== 'object') return;
+  if (next.blocked && !(snapshot && snapshot.blocked)) {
+    toast('Press play once on the PC to allow sound there.', true);
   }
+  snapshot = next;
+  positionBase = Number(next.position) || 0;
+  positionAt = performance.now();
+  if (next.duration && positionBase > next.duration) positionBase = next.duration;
   updateNowPlaying();
   updateProgress();
-  if (previousTotal === null || (next.total && next.total !== queue.total)) {
-    loadQueue(true);
-  }
 }
 
 function updateProgress() {
@@ -1490,7 +1484,7 @@ async function loadQueue(force) {
   lastQueueRequest = now;
   queueLoading = true;
   try {
-    const data = await api('/api/queue' + (force ? '?refresh=1' : ''));
+    const data = await api('/api/queue');
     queue = {
       tracks: Array.isArray(data.tracks) ? data.tracks : [],
       total: Number(data.total) || 0,
@@ -1507,7 +1501,7 @@ async function loadQueue(force) {
     if (!ui.tracklist.querySelector('.track-row')) {
       const empty = document.createElement('div');
       empty.className = 'queue-placeholder';
-      empty.textContent = localMode ? 'Waiting for the PC library…' : 'Waiting for cliamp…';
+      empty.textContent = 'Waiting for the music library…';
       ui.tracklist.replaceChildren(empty);
     }
   } finally {
@@ -1519,29 +1513,15 @@ async function sendControl(action, payload) {
   if (localMode) return null;
   try {
     const body = Object.assign({ action }, payload || {});
-    const data = await api('/api/control', {
+    return await api('/api/control', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-    if (data.state) setSnapshot(data.state);
-    return data;
   } catch (err) {
     toast(err.message, true);
     return null;
   }
-}
-
-function playIndex(index) {
-  if (localMode) {
-    localPlayTrack((queue.tracks || []).find(track => track.index === index));
-    return;
-  }
-  lastJumpAt = Date.now();
-  sendControl('playIndex', {
-    index,
-    ifRevision: snapshot ? snapshot.playlistRevision : undefined
-  });
 }
 
 function togglePlayback() {
@@ -1580,27 +1560,28 @@ function seekBy(delta) {
   seekTo(base + delta);
 }
 
+function setRepeat(value) {
+  local.repeat = value;
+  updateNowPlaying();
+}
+
+function setShuffle(value) {
+  local.shuffle = !!value;
+  if (!local.shuffle) local.history = [];
+  updateNowPlaying();
+}
+
 function cycleRepeat() {
-  if (localMode) {
-    const order = { off: 'all', all: 'one', one: 'off' };
-    local.repeat = order[local.repeat] || 'off';
-    updateNowPlaying();
-    return;
-  }
-  if (!snapshot) return;
+  if (!localMode && !snapshot) return;
   const order = { off: 'all', all: 'one', one: 'off' };
-  sendControl('repeat', { name: order[snapshot.repeat] || 'off' });
+  const next = order[localMode ? local.repeat : snapshot.repeat] || 'off';
+  if (localMode) setRepeat(next);
+  else sendControl('repeat', { value: next });
 }
 
 function toggleShuffle() {
-  if (localMode) {
-    local.shuffle = !local.shuffle;
-    if (!local.shuffle) local.history = [];
-    updateNowPlaying();
-    return;
-  }
-  if (!snapshot) return;
-  sendControl('shuffle', { value: !snapshot.shuffle });
+  if (localMode) setShuffle(!local.shuffle);
+  else if (snapshot) sendControl('shuffle', { value: !snapshot.shuffle });
 }
 
 function toggleMute() {
@@ -1616,9 +1597,9 @@ function toggleMute() {
   if (!snapshot) return;
   if (snapshot.volumePercent > 0) {
     lastVolumePercent = snapshot.volumePercent;
-    sendControl('volume', { value: VOLUME_MIN });
+    sendControl('volume', { value: 0 });
   } else {
-    sendControl('volume', { value: percentToDb(lastVolumePercent || 75) });
+    sendControl('volume', { value: lastVolumePercent || 75 });
   }
 }
 
@@ -1632,18 +1613,13 @@ function setVolumeFromInput() {
     volumeTimer = setTimeout(() => setLocalVolume(percent, true), 120);
     return;
   }
-  const db = percentToDb(percent);
-  setRangeFill(ui.volume, percent);
-  ui.volumeLabel.textContent = percent === 0
-    ? 'Muted'
-    : (db > 0 ? '+' : '') + db.toFixed(0) + ' dB';
-  ui.muteBtn.classList.toggle('is-muted', percent === 0);
+  showVolume(percent);
   if (percent > 0) lastVolumePercent = percent;
   volumeDragging = true;
   volumeQuietUntil = Date.now() + 800;
   clearTimeout(volumeTimer);
   volumeTimer = setTimeout(() => {
-    sendControl('volume', { value: db });
+    sendControl('volume', { value: percent });
   }, 120);
 }
 
@@ -1740,12 +1716,24 @@ function applySidebar() {
 
 function connectEvents() {
   if (source) source.close();
-  source = new EventSource('/api/events');
+  source = new EventSource('/api/events' + (playerId ? '?player=' + playerId : ''));
   source.addEventListener('state', event => {
     try { setSnapshot(JSON.parse(event.data)); } catch (err) {}
   });
   source.addEventListener('status', event => {
-    try { setConnection(JSON.parse(event.data)); } catch (err) {}
+    let data = {};
+    try { data = JSON.parse(event.data) || {}; } catch (err) {}
+    setConnection(data);
+    if (data.reportHere !== undefined) {
+      canReport = !!data.reportHere;
+      reportPlayer(true);
+    }
+  });
+  source.addEventListener('command', event => {
+    if (!localMode) return;
+    let command = {};
+    try { command = JSON.parse(event.data) || {}; } catch (err) {}
+    runCommand(command).catch(err => toast(err.message, true));
   });
   source.addEventListener('appearance', event => {
     try { applyAppearance(JSON.parse(event.data)); } catch (err) {}
@@ -1765,7 +1753,7 @@ function connectEvents() {
   source.addEventListener('queue-meta', event => {
     try {
       const data = JSON.parse(event.data);
-      if (!queue.tracks.length && data && data.total !== undefined) loadQueue();
+      if (data && data.playlistRevision !== queue.playlistRevision) loadQueue(true);
     } catch (err) {}
   });
   source.onopen = () => setConnection({ connection: 'live' });
@@ -1806,11 +1794,11 @@ function wireEvents() {
   ui.playBtn.addEventListener('click', togglePlayback);
   ui.prevBtn.addEventListener('click', () => {
     if (localMode) localPrevious();
-    else remoteStep(-1);
+    else sendControl('previous');
   });
   ui.nextBtn.addEventListener('click', () => {
     if (localMode) localNext('manual');
-    else remoteStep(1);
+    else sendControl('next');
   });
   ui.shuffleBtn.addEventListener('click', toggleShuffle);
   ui.repeatBtn.addEventListener('click', cycleRepeat);
@@ -1838,7 +1826,7 @@ function wireEvents() {
     volumeQuietUntil = Date.now() + 700;
     clearTimeout(volumeTimer);
     if (localMode) setLocalVolume(Number(ui.volume.value), true);
-    else sendControl('volume', { value: percentToDb(Number(ui.volume.value)) });
+    else sendControl('volume', { value: Number(ui.volume.value) });
   });
 
   ui.phoneListen.addEventListener('click', openPhoneDialog);
@@ -1874,21 +1862,32 @@ function wireEvents() {
   ui.phoneAudio.addEventListener('play', () => {
     if (!localMode) return;
     local.started = true;
+    local.blocked = false;
     local.wantPlay = true;
     updateNowPlaying();
   });
   ui.phoneAudio.addEventListener('pause', () => {
     if (!localMode) return;
     updateNowPlaying();
+    saveSession();
   });
+  ui.phoneAudio.addEventListener('playing', () => { local.failures = 0; });
+  window.addEventListener('pagehide', saveSession);
   ui.phoneAudio.addEventListener('ended', () => {
     if (localMode) localNext('ended');
   });
   ui.phoneAudio.addEventListener('error', () => {
-    if (!localMode || !local.track || Date.now() - phoneErrorAt < 10000) return;
-    phoneErrorAt = Date.now();
+    if (!localMode || !local.track) return;
+    // Step over a missing or unplayable file, but not over a lost server.
+    const skip = local.wantPlay && ui.connection.dataset.state === 'live' &&
+      local.failures < 5 && localList().length > 1;
+    toast('Could not play “' + local.track.title + '”.', true);
+    if (skip) {
+      local.failures++;
+      localNext('manual');
+      return;
+    }
     local.wantPlay = false;
-    toast('Phone audio could not play this track.', true);
     updateNowPlaying();
   });
 
@@ -1906,8 +1905,8 @@ function wireEvents() {
     } : {
       play: () => sendControl('play'),
       pause: () => sendControl('pause'),
-      previoustrack: () => remoteStep(-1),
-      nexttrack: () => remoteStep(1),
+      previoustrack: () => sendControl('previous'),
+      nexttrack: () => sendControl('next'),
       seekbackward: details => seekBy(-(details.seekOffset || 10)),
       seekforward: details => seekBy(details.seekOffset || 10),
       seekto: details => {
@@ -2029,8 +2028,8 @@ function wireEvents() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      loadQueue(true);
-      if (!localMode) api('/api/state').then(setSnapshot).catch(() => {});
+      if (localMode) updateProgress();
+      else api('/api/state').then(setSnapshot).catch(() => {});
     }
   });
 }
@@ -2042,6 +2041,7 @@ async function init() {
   applySidebar();
   updateLibraryBar();
   if (localMode) setLocalVolume(storedLocalVolume(), false);
+  if (!touchDevice) ui.phoneAudio.preload = 'metadata';
   updateDeviceUi();
   wireEvents();
 
@@ -2054,10 +2054,6 @@ async function init() {
   await loadQueue();
   await loadPlaylists();
   if (view.source) loadPlaylistView(view.source);
-  try {
-    const health = await api('/api/health');
-    if (health.engine) setConnection(health.engine);
-  } catch (err) {}
   connectEvents();
   setInterval(tick, 250);
 }

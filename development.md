@@ -16,9 +16,9 @@ have one, cover art.
 | File | Purpose |
 |---|---|
 | `template.html` | The engine: markup, styles, and playback/scrubbing logic, with a `__TRACKLIST__` marker where track data goes. The single source of truth for the design. |
-| `cli.js` | The `music-player-cli` Node command (optional alternative to the Python generator). Base64-encodes your media, fills the marker in `template.html`, writes a finished HTML file. |
+| `cli.js` | The Node command. Starts web mode by default; `build` and `auto` are the alternative to the Python generator: base64-encodes your media, fills the marker in `template.html`, writes a finished HTML file. |
 | `package.json` | Exposes `cli.js` as the `music-player-cli` bin, with `music-player` as an alias (install with `npm link`). |
-| `cli-usage.txt` | Help text shown by `music-player-cli --help`. |
+| `cli-usage.txt` | Help text shown by `music-player --help`. |
 | `index.html` | A generated player (built by the CLI from the template) — currently contains the demo track, viewable immediately. |
 | `music-player.py` | The Python generator (mirrors storytime.py: argparse, palettes, slug-named output in the project folder). |
 | `design.md` | Design rationale — palette, type, layout, gradient veils, and why. |
@@ -137,7 +137,7 @@ convention as storytime.py. Only dependency: Python 3 itself.
 
 ```bash
 npm link   # one-time, inside the music-player folder
-music-player-cli --name "Song" --artist "Artist" --audio song.mp3 \
+music-player build --name "Song" --artist "Artist" --audio song.mp3 \
              --img background.png --cover cover.jpg --shade 0.6 --out player.html
 ```
 
@@ -158,25 +158,25 @@ More than one track? Add entries to `TRACKLIST` — prev/next controls
 appear automatically. Open the file in a browser — no build tools
 needed.
 
-## Web mode (live cliamp player)
+## Web mode
 
-`music-player web` is a separate, long-running Node process that exposes
-the live queue of [cliamp](https://github.com/bjarneo/cliamp) as a browser
-player. It is deliberately dependency-free: Node's built-in `http` server,
-SSE, `child_process`, and static assets.
+`music-player` is a separate, long-running Node process that serves a folder
+of music as a browser player. It is deliberately dependency-free: Node's
+built-in `http` server, SSE, and static assets. The server never plays audio;
+the browser tab does, through one `<audio>` element.
 
 ### Lifecycle
 
-1. `cli.js` intercepts `argv[2] === "web"` before the generator's parser and
-   delegates to `web/server.js`.
-2. `web/engine.js` runs `cliamp --version` and `cliamp remote state`.
-   - Running instance: attach (`mode: attached`) and never stop it.
-   - No socket: spawn `cliamp --daemon [source]` and poll until ready.
-   - Unknown `remote` command: reject with an upgrade message (v1 is too old).
+1. `cli.js` dispatches on its first argument: `build` and `auto` run the HTML
+   generator; anything else (including no argument, a path, or an explicit
+   `web`) is delegated to `web/server.js`.
+2. `web/library.js` lists the audio files under the source folder, named after
+   their files, then fills in tags in the background (`web/tags.js`). Tags are
+   cached by size and modified time, so a restart only reads changed files.
+   With no source, the last explicit one is reused, then the Music folder.
 3. The server binds to `127.0.0.1` by default, or to `0.0.0.0`/a chosen host
-   with `--lan`/`--host`. It starts an SSE stream from `cliamp remote events
-   runtime.state runtime.playback runtime.playlist runtime.settings
-   runtime.job` and serves the UI.
+   with `--lan`/`--host`, and serves the UI. The folder is watched; when a
+   rescan changes the list, its revision goes up and open pages reload it.
 4. LAN mode creates a stable token in the config directory, prints a
    tokenised phone URL with `mode=local` plus a terminal QR code, and sets an
    `HttpOnly` auth cookie on first visit. `web/qr.js` is a vendored
@@ -184,38 +184,34 @@ SSE, `child_process`, and static assets.
    blocks. The desktop **Connect phone** button fetches the same tokenised
    addresses with `mode=remote` and renders the matrix as SVG, so the two QR
    flows select different phone behavior.
-5. Touch devices choose a mode from the URL. Terminal QR (`mode=local`)
-   fetches the queue from `/api/queue` and streams files from
-   `/api/audio/:id`; transport, seek, volume, mute, shuffle, and repeat are
-   handled by the local `<audio>` element. Website QR (`mode=remote`) reuses
-   the desktop snapshot and sends `/api/control` actions, while audio stays
-   on the PC. `web/playback.js` holds the testable local
-   next/previous/repeat/shuffle rules.
-6. On shutdown, only a daemon that web mode spawned is stopped; an attached
-   cliamp keeps running.
+5. Every page plays audio itself except a phone opened with `mode=remote`
+   (the website QR). `web/playback.js` holds the testable
+   next/previous/repeat/shuffle/sort rules.
+6. A remote steers the PC tab through the server (`web/player.js`). PC tabs
+   connect to `/api/events?player=<id>` and post what they play to
+   `/api/player`; remotes post to `/api/control`, which is passed to the tab
+   as a `command` event. With several PC tabs open, the one that started
+   playing last is in charge and the previous one is paused. Only browsers on
+   the same machine count as PC tabs.
 
 ### Data flow
 
 ```
-browser ── fetch/SSE ──> web/server.js ── execFile ──> cliamp remote ...
-   queue/state <──────── normalize.js <── JSON snapshots/jobs
+page   ── queue, art, audio ──> web/server.js ──> library.js / art.js ──> disk
+remote ── /api/control ──> player.js ── SSE command ──> PC tab
+remote <── SSE state ───── player.js <── /api/player ── PC tab
 ```
 
-- `remote.state` snapshots omit `position`/`duration` while stopped; the
-  normalizer defaults them to zero.
-- `remote.queue.list` does not include album art URLs. `web/art.js` reads
-  embedded ID3v2/FLAC/MP4 artwork or a folder cover (`cover.jpg`,
-  `folder.jpg`, ...) and caches results under the web config directory.
-  The current track can also use cliamp's own `album_art_url` (local file
-  paths are allowlisted to cliamp's art cache).
-- Position-only changes do not emit events, so the browser interpolates
-  position and the server re-polls every 30 seconds as a fallback. Runtime
-  events are retained full snapshots, so duplicate snapshot keys are
-  suppressed before broadcasting.
-- Queue covers are requested lazily with `IntersectionObserver`; art
-  extraction is limited to two concurrent cache misses.
+- `web/art.js` reads embedded ID3v2/FLAC/MP4 artwork or a folder cover
+  (`cover.jpg`, `folder.jpg`, ...) and caches results under the web config
+  directory. Art and tags read only a file's metadata, never the audio.
+- The PC tab reports changes, not seconds: remotes interpolate the position.
+- Browsers block sound until the page is clicked once. If a remote presses
+  Play before that, the tab reports `blocked` and the remote says so.
+- Queue covers load once scrolling settles; art extraction is limited to two
+  concurrent cache misses.
 - `GET /api/audio/:id` streams the local file with HTTP Range support. It
-  resolves only queue/current-track paths; the browser reuses the auth cookie.
+  resolves only library and playlist paths; the browser reuses the auth cookie.
 - `GET /api/phone` returns the current tokenised LAN URL(s) with
   `mode=remote`; the in-page QR is an SVG from `GET /api/phone/qr.svg`. The
   terminal prints `mode=local` URLs. Both API routes are authenticated like
@@ -223,27 +219,27 @@ browser ── fetch/SSE ──> web/server.js ── execFile ──> cliamp re
 - Host validation is rebuilt from the current interfaces on each request, so
   DHCP address changes do not leave the server accepting stale Wi-Fi IPs or
   rejecting the new one.
-- Queue entries are paginated in batches of 500; large queues are capped at
-  20,000 entries and flagged as truncated.
+- Libraries are capped at 20,000 songs and flagged as truncated. `.mp4` files
+  found in a folder are skipped as videos.
 
 ### HTTP surface
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/health` | cliamp version, mode, live state |
-| `GET /api/state` | normalized now-playing snapshot |
-| `GET /api/queue` | normalized queue (`?refresh=1` bypasses cache) |
-| `GET /api/events` | SSE: `status`, `state`, `queue`, `appearance` |
-| `POST /api/control` | allowlisted transport actions |
+| `GET /api/health` | source folder, song count, whether a PC tab is open |
+| `GET /api/state` | what the PC tab is playing |
+| `GET /api/queue` | all songs, with the list revision |
+| `GET /api/events` | SSE: `status`, `state`, `queue`, `queue-meta`, `playlists`, `appearance`, `command` |
+| `POST /api/control` | allowlisted remote actions, passed to the PC tab |
+| `POST /api/player` | what a PC tab is playing |
 | `GET/PUT /api/appearance` | palette, shade, vinyl style |
 | `GET/POST/DELETE /api/appearance/background` | backdrop upload |
 | `GET/POST/DELETE /api/appearance/cover` | per-track or fallback cover |
-| `GET /api/cover/:id` | embedded/folder/cliamp art for a track |
-| `GET/POST /api/playlists` | list cliamp playlists / create one from track ids |
+| `GET /api/cover/:id` | embedded or folder art for a track |
+| `GET/POST /api/playlists` | list playlists / create one from track ids |
 | `GET/DELETE /api/playlists/:name` | playlist tracks (with ids, art, audio) / delete it |
 | `POST /api/playlists/:name/tracks` | append tracks by id (ids must already be known to the server) |
 | `DELETE /api/playlists/:name/tracks/:i` | remove the track at 0-based position `i` |
-| `POST /api/playlists/:name/play` | `cliamp load` the playlist, then play `index` |
 | `GET /api/phone` | current tokenised LAN URL(s) for pairing |
 | `GET /api/phone/qr.svg` | SVG QR for the selected LAN URL |
 | `GET/HEAD /api/audio/:id` | local audio stream with byte-range seeking |
@@ -253,7 +249,8 @@ browser ── fetch/SSE ──> web/server.js ── execFile ──> cliamp re
 ### Persistence
 
 `web/store.js` keeps `settings.json`, the LAN `token`, `assets/`, and
-`art-cache/` in `%APPDATA%\music-player\web` on Windows, or
+`art-cache/`, and `web/library.js` keeps `playlists.json` and
+`library-cache.json`, in `%APPDATA%\music-player\web` on Windows, or
 `$XDG_CONFIG_HOME/music-player/web` / `~/.config/music-player/web` elsewhere.
 `--config-dir` overrides the location. Uploaded images are re-encoded as
 opaque generated names; arbitrary paths are never served.
@@ -269,8 +266,8 @@ opaque generated names; arbitrary paths are never served.
   name, and explicit `--allow-host` values.
 - Request body limits (64 KB JSON, 8 MB images), image magic-byte checks,
   no shell interpolation, and a strict CSP.
-- Local album-art and audio proxying are restricted to queue/current-track
-  paths and allowlisted art roots.
+- Local album-art and audio proxying are restricted to files in the
+  library or a playlist.
 - The server is single-user; use LAN mode only on a trusted network.
 
 ### Tests
@@ -278,9 +275,9 @@ opaque generated names; arbitrary paths are never served.
 `npm test` runs `node --test web/test`. Tests cover normalization, image
 sniffing, settings/token persistence, art parsing, local queue navigation,
 argument parsing, LAN auth, phone pairing/QR output, byte ranges, and the HTTP
-API with a stubbed engine. For live verification, upgrade cliamp to v2.x and
-run `music-player web --no-open`, then open the printed URL. For phone access
-run `music-player web --lan` and open the printed tokenised URL on the same
+API against a temporary folder. For live verification, run
+`music-player <folder> --no-open`, then open the printed URL. For phone access
+run `music-player --lan` and open the printed tokenised URL on the same
 trusted network. The terminal QR is independent local playback; the website
 QR is the PC remote. Verify both flows separately and confirm the local mode
 sends no `POST /api/control`.
@@ -296,9 +293,9 @@ sends no `POST /api/control`.
 - **No volume control in the single-file player**: playback volume follows
   the system/browser volume; web mode has its own volume slider.
 - **No loop toggle in the single-file player**: `ended` advances to the
-  next track and stops after the last one; web mode exposes cliamp's
-  repeat off/all/one setting.
+  next track and stops after the last one; web mode has
+  repeat off/all/one.
 - **Phone playback still needs the PC server**: local phone playback is
   independent in transport and volume, but `/api/queue` and `/api/audio/:id`
-  must be reachable; remote phone mode additionally needs cliamp and
-  `/api/control`.
+  must be reachable; remote phone mode additionally needs the
+  player tab open on the PC.

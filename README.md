@@ -19,12 +19,12 @@
 
 ## 🎧 About
 
-`music-player-cli` is a tiny CLI that bakes an audio file — plus optional background and cover art — into a single HTML file: a physical-feeling **vinyl record player** with a tonearm that swings on when you press play, a disc that spins only while sound plays, and a frosted translucent plinth floating over a dimmed backdrop.
+`music-player build` bakes an audio file — plus optional background and cover art — into a single HTML file: a physical-feeling **vinyl record player** with a tonearm that swings on when you press play, a disc that spins only while sound plays, and a frosted translucent plinth floating over a dimmed backdrop.
 
 The output needs **no server, no build tools, and no runtime dependencies** beyond two Google Fonts. Email it, host it as one static file, or drop it into any CMS — it just opens in a browser.
 
 ```sh
-npx @hell0beta/music-player-cli --name "Akari" --artist "Soushi Sakiyama" \
+npx @hell0beta/music-player-cli build --name "Akari" --artist "Soushi Sakiyama" \
   --audio song.m4a --img background.png --palette 1 --open
 ```
 
@@ -33,7 +33,7 @@ Already have a folder with an audio file and a picture in it? Skip the flags:
 ```sh
 cd ~/Music/akari
 music-player auto          # picture becomes the background
-music-player -c auto       # picture becomes the cover on the disc
+music-player build -c auto       # picture becomes the cover on the disc
 ```
 
 ---
@@ -73,7 +73,7 @@ music-player -c auto       # picture becomes the cover on the disc
 ### One-off (no install)
 
 ```sh
-npx @hell0beta/music-player-cli --name "Akari" --artist "Soushi Sakiyama" \
+npx @hell0beta/music-player-cli build --name "Akari" --artist "Soushi Sakiyama" \
   --audio "song.m4a" --img "background.png" --shade 0.72 --open
 ```
 
@@ -82,7 +82,7 @@ npx @hell0beta/music-player-cli --name "Akari" --artist "Soushi Sakiyama" \
 ```sh
 npm install -g @hell0beta/music-player-cli
 
-music-player-cli --name "Demo" --audio demo.mp3 --cover art.jpg --shade 0.5 --open
+music-player build --name "Demo" --audio demo.mp3 --cover art.jpg --shade 0.5 --open
 ```
 
 ### From source
@@ -91,8 +91,19 @@ music-player-cli --name "Demo" --audio demo.mp3 --cover art.jpg --shade 0.5 --op
 git clone https://github.com/Hell0Beta/music-player.git
 cd music-player
 npm link        # exposes `music-player-cli` (alias: `music-player`)
-music-player-cli --help
+music-player --help
 ```
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `music-player [folder\|file]` | Live [web player](#web-mode) — `music-player .` for the current folder |
+| `music-player build ...` | Build a single-file HTML player from the files you name |
+| `music-player auto` | Build one from the media in the current folder |
+| `music-player web ...` | Explicit form of the default command |
+
+`music-player-cli` is the same program under another name. Before `build` existed, its flags worked without a command; `music-player --name ...` is now `music-player build --name ...`. To open a folder called `build`, `auto` or `web`, write it as `./build`.
 
 The generated file lands next to the project as `<song-name-slug>.html` (or wherever `--out` points). Open it in any browser — double-click works.
 
@@ -100,19 +111,23 @@ The generated file lands next to the project as `<song-name-slug>.html` (or wher
 
 ## Web mode
 
-`music-player web` turns a running [cliamp](https://github.com/bjarneo/cliamp) queue into a live vinyl player in your browser. It attaches to cliamp if it is already running; otherwise it starts a headless daemon. Requires **cliamp v2.x**.
+`music-player` turns a folder of music into a vinyl player in your browser. Nothing else to install: it reads the songs itself and plays them in the browser tab.
 
 ```sh
-music-player web
-music-player web "C:\Music" --palette 1 --shade 0.6
-music-player web --img studio.jpg --cover sleeve.jpg --no-open
+music-player
+music-player .
+music-player "C:\Music" --palette 1 --shade 0.6
+music-player --img studio.jpg --cover sleeve.jpg --no-open
 ```
 
+- Includes subfolders (MP3, M4A, AAC, FLAC, Ogg, Opus, WAV, WebM; what plays depends on your browser) and picks up new songs while it runs
+- Reopens the last folder when you give none, then falls back to your Music folder
+- Playlists, saved on this computer
 - Collapsible, searchable queue with lazy-loaded album thumbnails
 - Play/pause, previous/next, scrubber, volume, shuffle, and repeat off/all/one
 - Appearance drawer: four palettes, custom backdrop with dimming, album art or brass-label vinyl, per-track cover overrides, and a fallback cover
 - The terminal QR opens an independent phone player that streams the PC library and owns its transport and volume
-- “Connect phone” opens a QR for a phone remote that controls cliamp playback and volume on the PC
+- “Connect phone” opens a QR for a phone remote that controls playback and volume on the PC
 - Live updates over Server-Sent Events; settings persist in the per-user config directory
 - Binds to `127.0.0.1` by default and requires a same-origin header for mutations
 
@@ -129,23 +144,21 @@ music-player web --img studio.jpg --cover sleeve.jpg --no-open
 | `--cover <file>` | - | Fallback cover for tracks without art |
 | `--palette <0..3>` | `0` | Brass & mahogany, blue hour, emerald lounge, burgundy booth |
 | `--shade <0..1>` | `0.72` | Backdrop dimming |
-| `--config-dir <dir>` | platform config dir | Appearance settings, token, and uploads |
-| `--cliamp <path>` | `cliamp` on PATH | cliamp executable |
-| `--no-spawn` | off | Attach only; never start a daemon |
+| `--config-dir <dir>` | platform config dir | Settings, playlists, token, and uploads |
 
 ### Play on a phone
 
 Start LAN mode and open the tokenised URL printed in the terminal:
 
 ```sh
-music-player web --lan
+music-player --lan
 ```
 
 The token is stored beside the appearance settings and sets an `HttpOnly` cookie on first visit. Requests are limited to known LAN addresses and the configured host allowlist. The terminal prints a scannable QR code for the independent phone player; use `--no-qr` to suppress it or `--qr` to force it when output is redirected.
 
-The terminal QR opens an independent player: the phone fetches the PC library and streams files, while its transport, seek, shuffle, repeat, mute, and volume act on the phone’s local audio. It selects the first song in the PC queue at 0:00; tap Play once to authorize audio. PC playback changes do not affect it.
+The terminal QR opens an independent player: the phone fetches the PC library and streams files, while its transport, seek, shuffle, repeat, mute, and volume act on the phone’s local audio. It starts on the first song, or where that phone left off; tap Play once to authorize audio. PC playback changes do not affect it.
 
-On the desktop page, **Connect phone** opens a different QR for a remote control. Scanning that QR makes the phone control cliamp playback and volume on the PC; audio stays on the PC and the phone mirrors the PC state. Use the terminal QR when you want the phone to play independently. Keep the tokenised URL private and use this only on a trusted LAN.
+On the desktop page, **Connect phone** opens a different QR for a remote control. Scanning that QR makes the phone control playback and volume on the PC; audio stays on the PC and the phone mirrors the PC state. Keep the player tab open on the PC, and press Play there once so the browser allows sound. Use the terminal QR when you want the phone to play independently. Keep the tokenised URL private and use this only on a trusted LAN.
 
 If the phone cannot connect, allow Node.js through Windows Firewall:
 
@@ -163,8 +176,8 @@ Put an audio file and a picture in the same folder, `cd` into it, and let the CL
 
 ```sh
 music-player auto          # picture becomes the page background
-music-player -c auto       # picture becomes the cover on the disc
-music-player -i auto       # same as `music-player auto`
+music-player build -c auto       # picture becomes the cover on the disc
+music-player build -i auto       # same as `music-player auto`
 ```
 
 `auto` is just a media source — it fills in the audio, the image and the title, and every other flag still layers on top:
@@ -190,7 +203,7 @@ ls
 
 ```sh
 music-player auto          # background: bg_room.png,  no cover art
-music-player -c auto       # cover art:  cover_album.jpg, no background
+music-player build -c auto       # cover art:  cover_album.jpg, no background
 music-player auto -c auto  # both
 ```
 
@@ -200,7 +213,9 @@ Only the current folder is scanned: no subfolders, and the generated `.html` pla
 
 ---
 
-## 🎛️ Options
+## 🎛️ Build options
+
+For `music-player build` and `music-player auto`.
 
 | Flag        | Description                                                            | Default                       |
 | ----------- | ---------------------------------------------------------------------- | ----------------------------- |
@@ -262,8 +277,8 @@ Only dependency: Python 3.
 | File                | Purpose                                                                                                             |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `template.html`     | The engine — markup, styles, playback logic, and the `__TRACKLIST__` marker. Single source of truth for the design.  |
-| `cli.js`            | The `music-player-cli` Node command. Base64-encodes media, fills the marker, writes a finished HTML file. Also owns `auto` discovery. |
-| `cli-usage.txt`     | Help text for `music-player-cli --help`.                                                                            |
+| `cli.js`            | The Node command. Dispatches to web mode by default; `build` base64-encodes media, fills the marker, and writes a finished HTML file. Also owns `auto` discovery. |
+| `cli-usage.txt`     | Help text for `music-player --help`.                                                                            |
 | `package.json`      | Exposes `cli.js` as the `music-player-cli` bin (`music-player` alias).                                              |
 | `music-player.py`   | Python generator with palette support.                                                                              |
 | `index.html`        | The demo player — viewable immediately.                                                                             |

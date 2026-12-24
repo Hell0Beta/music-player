@@ -4,8 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { MAX_ART_BYTES, sniffImage } = require('./images');
+const { readArtMetadata } = require('./tags');
 
-const MAX_METADATA_BYTES = 48 * 1024 * 1024;
 const MAX_EXTRACT_CONCURRENCY = 2;
 const FOLDER_NAMES = ['cover', 'folder', 'front', 'album', 'artwork', 'art', 'thumb'];
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
@@ -347,13 +347,11 @@ class ArtResolver {
 
       value = await this.withExtractSlot(async () => {
         let embedded = null;
-        if (stat.size <= MAX_METADATA_BYTES) {
-          try {
-            const buf = await fs.promises.readFile(filePath);
-            embedded = parseEmbedded(buf, path.extname(filePath));
-          } catch (err) {
-            embedded = null;
-          }
+        try {
+          const buf = await readArtMetadata(filePath, stat.size);
+          if (buf) embedded = parseEmbedded(buf, path.extname(filePath));
+        } catch (err) {
+          embedded = null;
         }
         if (embedded) {
           return { buffer: embedded.buffer, mime: embedded.mime, source: 'embedded' };

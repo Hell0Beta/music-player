@@ -1,7 +1,7 @@
 {
-  "name": "music-player · cliamp",
+  "name": "music-player",
   "short_name": "music-player",
-  "description": "Control a live cliamp queue and listen on this device.",
+  "description": "Play a folder of music as a vinyl record player.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

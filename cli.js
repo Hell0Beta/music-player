@@ -2,27 +2,24 @@
 /*
   music-player CLI
 
-  Builds a self-contained record-player HTML file from media files.
-
-  Usage:
-    music-player-cli --name "Song" --artist "Artist" --audio song.mp3 \
-                     [--img background.png] [--cover cover.jpg] \
-                     [--shade 0.6] [--out player.html]
-
-  Auto mode — discover media in the current folder:
-    music-player auto           audio + backdrop + title, all discovered
-    music-player -c auto        discovered audio/title, discovered cover art
-    music-player -i auto        discovered audio/title, discovered backdrop
-    music-player --cover auto   same as -c auto
-
-  Web mode — control a live cliamp queue in the browser:
-    music-player web [folder]   [--port 7331] [--no-open]
+  Web mode (default) — play a folder of music in the browser:
+    music-player [folder|file]  [--port 7331] [--no-open]
                                 [--lan] [--host addr]
                                 [--allow-host name] [--qr|--no-qr]
                                 [--img bg.png] [--cover art.jpg]
                                 [--palette 0..3] [--shade 0..1]
-                                [--config-dir dir] [--cliamp path]
-                                [--no-spawn]
+                                [--config-dir dir]
+    music-player web [folder]   explicit form of the same thing
+
+  Build — write a self-contained record-player HTML file:
+    music-player build --name "Song" --artist "Artist" --audio song.mp3 \
+                       [--img background.png] [--cover cover.jpg] \
+                       [--shade 0.6] [--out player.html]
+
+  Auto — build from the media in the current folder:
+    music-player auto           audio + backdrop + title, all discovered
+    music-player build -c auto  discovered audio/title, discovered cover art
+    music-player build -i auto  discovered audio/title, discovered backdrop
 
   Auto mode scans the current folder only (no recursion). It takes the one
   audio file it finds and one image: images named bg_* fill the backdrop,
@@ -31,7 +28,7 @@
   an explicit --img/--cover. The title comes from the audio filename and
   the output lands next to that audio file.
 
-  All options:
+  Build options:
     --name    Track title (required unless audio is auto)
     --artist  Artist name            (default: "Unknown Artist")
     -a,--audio   Audio file, m4a|mp3|wav|ogg, or `auto`
@@ -237,16 +234,49 @@ function openInBrowser(file) {
   execFile(cmdLine, args, () => {});
 }
 
-function main() {
-  if (process.argv[2] === 'web') {
-    require('./web/server').main(process.argv.slice(3));
-    return;
+// Flags only `build` understands. Before web became the default these worked
+// without a command, so point old invocations at the new spelling.
+function findBuildFlag(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') return null;
+    if (/^(-[anAicspo]|--(name|audio|artist|out))(=|$)/.test(a)) return a.split('=')[0];
+    const image = /^--(img|cover)(?:=(.*))?$/.exec(a);
+    if (image && isAuto(image[2] === undefined ? argv[i + 1] : image[2])) {
+      return `--${image[1]} auto`;
+    }
   }
+  return null;
+}
 
-  const { flags, positional } = parseArgs(process.argv.slice(2));
+function printUsage() {
+  console.log(fs.readFileSync(path.join(__dirname, 'cli-usage.txt'), 'utf8'));
+}
+
+// The first argument picks the command; anything else is web mode, so
+// `music-player .` plays the current folder. A folder that shares a command's
+// name is still reachable as `./build`.
+function main() {
+  const argv = process.argv.slice(2);
+  const command = argv[0];
+
+  if (command === 'build') return build(argv.slice(1));
+  if (command === 'auto') return build(argv);
+  if (command === 'web') return require('./web/server').main(argv.slice(1));
+  if (command === '--help' || command === '-h') return printUsage();
+
+  const buildFlag = findBuildFlag(argv);
+  if (buildFlag) {
+    die(`"${buildFlag}" belongs to the build command — run: music-player build ...`);
+  }
+  return require('./web/server').main(argv);
+}
+
+function build(argv) {
+  const { flags, positional } = parseArgs(argv);
 
   if (flags.help || flags.h) {
-    console.log(fs.readFileSync(path.join(__dirname, 'cli-usage.txt'), 'utf8'));
+    printUsage();
     return;
   }
 
@@ -258,7 +288,7 @@ function main() {
 
   // `music-player auto` is the shorthand for --audio auto --img auto;
   // every other flag still layers on top. Any single `auto` also implies
-  // --audio auto, so `music-player -c auto` needs no --audio at all.
+  // --audio auto, so `music-player build -c auto` needs no --audio at all.
   const bareAuto = positional.some(isAuto);
   for (const token of positional) {
     if (!isAuto(token)) die(`unexpected argument "${token}" — did you mean "auto"?`);

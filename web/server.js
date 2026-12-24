@@ -8,52 +8,28 @@ const net = require('net');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { execFile } = require('child_process');
-const { fileURLToPath } = require('url');
 
 const { PALETTE_NAMES } = require('../palettes');
-const { CliampEngine, EngineError } = require('./engine');
+const { Library, AUDIO_TYPES } = require('./library');
+const { PlayerLink, parseCommand } = require('./player');
 const { AppStore } = require('./store');
 const { ArtResolver } = require('./art');
-const { MAX_UPLOAD_BYTES, validateUpload, sniffImage } = require('./images');
+const { MAX_UPLOAD_BYTES } = require('./images');
 const { qrMatrix, renderTerminalQr } = require('./qr-terminal');
-const {
-  canonicalPath,
-  trackId,
-  normalizeTrack,
-  normalizeState
-} = require('./normalize');
-
 const DEFAULT_PORT = 7331;
 const JSON_LIMIT = 64 * 1024;
 const COVER_ID = /^[a-f0-9]{24}$/;
 const AUTH_COOKIE = 'mp_auth';
 const TOKEN_MAX_AGE = 30 * 24 * 60 * 60;
-const POLL_INTERVAL = 30000;
 const GZIP_MIN_BYTES = 8 * 1024;
-const STAT_CONCURRENCY = 32;
-const MAX_CREATED_CACHE = 60000;
 const VALUE_OPTIONS = new Set([
-  'port', 'img', 'cover', 'palette', 'shade', 'config-dir', 'cliamp',
+  'port', 'img', 'cover', 'palette', 'shade', 'config-dir',
   'host', 'allow-host'
 ]);
-const AUDIO_TYPES = {
-  '.mp3': 'audio/mpeg',
-  '.m4a': 'audio/mp4',
-  '.m4b': 'audio/mp4',
-  '.mp4': 'audio/mp4',
-  '.aac': 'audio/aac',
-  '.flac': 'audio/flac',
-  '.ogg': 'audio/ogg',
-  '.oga': 'audio/ogg',
-  '.opus': 'audio/ogg',
-  '.wav': 'audio/wav',
-  '.webm': 'audio/webm'
-};
-
-const USAGE = `music-player web — control a live cliamp queue in the browser
+const USAGE = `music-player — play a folder of music in the browser
 
 USAGE
-  music-player web [folder|file] [options]
+  music-player [folder|file] [options]
 
 OPTIONS
   --port <n>        Port to listen on (default: 7331; falls back if busy)
@@ -68,25 +44,25 @@ OPTIONS
   --palette <0..3>  0 brass & mahogany, 1 blue hour,
                     2 emerald lounge, 3 burgundy booth
   --shade <0..1>    Background dimming (default: 0.72)
-  --config-dir <dir>  Where appearance settings and uploads live
-  --cliamp <path>   cliamp executable (default: cliamp on PATH)
-  --no-spawn        Attach to cliamp only; never start a daemon
+  --config-dir <dir>  Where settings, playlists, and uploads live
   -h, --help        Show this help
   -v, --version     Show the music-player version
 
-If cliamp is already running, web mode attaches to its live queue. If it is
-not running, web mode starts a headless cliamp daemon. Requires cliamp v2.x.
+Without a folder, the last one you opened is used, then your Music folder.
+Subfolders are included, and new songs appear while it runs. Audio plays in
+the browser tab, so keep that tab open while you listen.
 LAN mode prints a tokenised phone URL and offers the same QR code in the
 desktop UI via Connect phone. Open it once; the token is stored in an HttpOnly
 cookie. The phone uses this PC's library and audio files, but its transport and
 volume are independent. PC playback changes do not affect the phone.
 
 EXAMPLES
-  music-player web
-  music-player web --lan
-  music-player web --lan --allow-host media.lan
-  music-player web "C:\\Music" --palette 1 --shade 0.6
-  music-player web --img studio.jpg --cover sleeve.jpg --no-open
+  music-player
+  music-player .
+  music-player --lan
+  music-player --lan --allow-host media.lan
+  music-player "C:\\Music" --palette 1 --shade 0.6
+  music-player --img studio.jpg --cover sleeve.jpg --no-open
 `;
 
 function fail(message) {
@@ -111,7 +87,6 @@ function parseWebArgs(argv) {
     if (a === '--version' || a === '-v') { flags.version = true; continue; }
     if (a === '--no-open') { flags.open = false; continue; }
     if (a === '--open') { flags.open = true; continue; }
-    if (a === '--no-spawn') { flags.noSpawn = true; continue; }
     if (a === '--lan') { flags.lan = true; continue; }
     if (a === '--qr') { flags.qr = true; continue; }
     if (a === '--no-qr') { flags.qr = false; continue; }
@@ -141,7 +116,6 @@ function parseWebArgs(argv) {
       case 'palette': flags.palette = value; break;
       case 'shade': flags.shade = value; break;
       case 'config-dir': flags.configDir = value; break;
-      case 'cliamp': flags.cliamp = value; break;
       case 'host': flags.host = value; break;
       case 'allow-host':
         for (const host of String(value).split(',')) {
@@ -350,7 +324,7 @@ function authPage(res) {
     'display:grid;place-items:center;height:100vh;margin:0;text-align:center}' +
     'code{color:#e6c789}</style><main><h1>music-player</h1>' +
     '<p>Open the tokenised URL printed in the terminal, or run the server again.</p>' +
-    '<p><code>music-player web --lan</code></p></main>'
+    '<p><code>music-player --lan</code></p></main>'
   );
   res.writeHead(401, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -491,58 +465,6 @@ async function readJson(req) {
   }
 }
 
-function allowedArtRoots() {
-  const roots = [];
-  const home = os.homedir();
-  if (process.env.XDG_DATA_HOME) roots.push(path.join(process.env.XDG_DATA_HOME, 'cliamp'));
-  roots.push(path.join(home, '.local', 'share', 'cliamp'));
-  if (process.platform === 'win32') {
-    if (process.env.LOCALAPPDATA) roots.push(path.join(process.env.LOCALAPPDATA, 'cliamp'));
-    if (process.env.APPDATA) roots.push(path.join(process.env.APPDATA, 'cliamp'));
-  }
-  if (process.platform === 'darwin') {
-    roots.push(path.join(home, 'Library', 'Application Support', 'cliamp'));
-  }
-  return roots.map(root => path.resolve(root));
-}
-
-function insideRoot(file, roots) {
-  const resolved = path.resolve(file);
-  const lower = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  return roots.some(root => {
-    const base = process.platform === 'win32' ? root.toLowerCase() : root;
-    const rel = path.relative(base, lower);
-    return rel && !rel.startsWith('..') && !path.isAbsolute(rel);
-  });
-}
-
-function cliampArtFile(url, roots) {
-  if (typeof url !== 'string' || !url.startsWith('file:')) return null;
-  let file;
-  try {
-    file = fileURLToPath(url);
-  } catch (err) {
-    return null;
-  }
-  return insideRoot(file, roots) ? file : null;
-}
-
-function dataArt(url) {
-  if (typeof url !== 'string' || !url.startsWith('data:image/')) return null;
-  const comma = url.indexOf(',');
-  if (comma === -1) return null;
-  const meta = url.slice(5, comma);
-  if (!/;base64$/i.test(meta)) return null;
-  try {
-    const buffer = Buffer.from(url.slice(comma + 1), 'base64');
-    if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) return null;
-    const info = sniffImage(buffer);
-    return info ? { buffer, mime: info.mime } : null;
-  } catch (err) {
-    return null;
-  }
-}
-
 function openBrowser(url) {
   const cmd = process.platform === 'win32' ? 'cmd.exe'
     : process.platform === 'darwin' ? 'open' : 'xdg-open';
@@ -552,11 +474,10 @@ function openBrowser(url) {
 
 function createServer(options) {
   const opts = options || {};
-  const engine = opts.engine;
+  const library = opts.library;
   const store = opts.store;
   const art = opts.art;
   const log = opts.log || (() => {});
-  const roots = allowedArtRoots();
   const token = String(opts.token || '');
   const pairingHost = opts.host || '127.0.0.1';
   const fixedAllowedHosts = opts.allowedHosts || null;
@@ -575,39 +496,44 @@ function createServer(options) {
   }
 
   const clients = new Set();
-  const trackPaths = new Map();
-  let currentSnapshot = null;
-  let currentState = null;
-  let lastSnapshotKey = '';
-  let queueCache = null;
-  let queueRevision = -1;
-  let queueIndex = 0;
-  let pollTimer = null;
-  let pollInFlight = false;
   let heartbeat = null;
-  let lastStateAt = 0;
+  const player = new PlayerLink({ findTrack: id => library.track(id), send: sendEvent });
 
-  function broadcast(event, data) {
-    if (!clients.size) return;
-    const payload = 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
-    for (const client of clients) {
-      try { client.write(payload); } catch (err) { clients.delete(client); }
+  function sendEvent(client, event, data) {
+    try {
+      client.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+    } catch (err) {
+      clients.delete(client);
     }
   }
 
-  function pushInitial(client) {
-    client.write('retry: 3000\n\n');
-    const status = engine.status ? engine.status() : { mode: 'stub', live: true };
-    client.write('event: status\ndata: ' + JSON.stringify(status) + '\n\n');
-    client.write('event: appearance\ndata: ' + JSON.stringify(store.publicSettings()) + '\n\n');
-    if (currentState) {
-      client.write('event: state\ndata: ' + JSON.stringify(currentState) + '\n\n');
-    }
-    client.write('event: queue-meta\ndata: ' + JSON.stringify({
-      playlistRevision: queueRevision,
-      index: queueIndex,
-      total: currentState ? currentState.total : 0
-    }) + '\n\n');
+  function broadcast(event, data) {
+    for (const client of clients) sendEvent(client, event, data);
+  }
+
+  function status() {
+    return {
+      connection: 'live',
+      playerOpen: player.open,
+      source: path.basename(library.source) || library.source
+    };
+  }
+
+  function queueMeta() {
+    const queue = library.queue();
+    return { playlistRevision: queue.revision, total: queue.total };
+  }
+
+  library.onChange = () => broadcast('queue', { refresh: true });
+
+  // Only browsers on this machine may act as the PC player; a laptop on the
+  // LAN that opens the page plays for itself.
+  function isThisMachine(req) {
+    const address = normalizeHostname(String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/i, ''));
+    if (isLocalHostname(address)) return true;
+    const interfaces = os.networkInterfaces();
+    return Object.keys(interfaces).some(name =>
+      (interfaces[name] || []).some(entry => normalizeHostname(entry.address) === address));
   }
 
   function ensureHeartbeat() {
@@ -623,187 +549,6 @@ function createServer(options) {
     }, 20000);
   }
 
-  function updatePolling() {
-    const shouldPoll = clients.size > 0;
-    if (shouldPoll && !pollTimer) {
-      pollTimer = setInterval(async () => {
-        if (!clients.size || pollInFlight) return;
-        pollInFlight = true;
-        try {
-          const snapshot = await engine.state();
-          handleSnapshot(snapshot);
-        } catch (err) {
-          broadcast('status', engine.status ? engine.status() : { connection: 'offline' });
-        } finally {
-          pollInFlight = false;
-        }
-      }, POLL_INTERVAL);
-      if (pollTimer.unref) pollTimer.unref();
-    } else if (!shouldPoll && pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  function snapshotKey(state) {
-    if (!state) return '';
-    return [
-      state.connection,
-      state.revision,
-      state.playlistRevision,
-      state.state,
-      state.index,
-      state.total,
-      state.position,
-      state.duration,
-      state.volumeDb,
-      state.shuffle,
-      state.repeat
-    ].join('|');
-  }
-
-  function handleSnapshot(snapshot, options2) {
-    const o = options2 || {};
-    if (!snapshot) return;
-    currentSnapshot = snapshot;
-    lastStateAt = Date.now();
-    const connection = engine.live === false ? 'reconnecting' : 'live';
-    currentState = normalizeState(snapshot, { connection });
-    const track = currentState.track;
-    if (track && track.id && snapshot.track && snapshot.track.path) {
-      trackPaths.set(track.id, snapshot.track.path);
-    }
-    const key = snapshotKey(currentState);
-    if (!o.force && key === lastSnapshotKey) return;
-    lastSnapshotKey = key;
-    const rev = currentState.playlistRevision;
-    if (rev !== queueRevision) {
-      queueRevision = rev;
-      queueCache = null;
-      broadcast('queue', { refresh: true, playlistRevision: rev });
-    }
-    queueIndex = currentState.index;
-    broadcast('state', currentState);
-    updatePolling();
-    if (o.log) log('state ' + currentState.state + ' "' + currentState.track.title + '"');
-  }
-
-  function handleStatus(status) {
-    broadcast('status', status);
-  }
-
-  const app = {
-    engine,
-    store,
-    art,
-    handleSnapshot,
-    getState: () => currentState,
-    getQueue: () => queueCache
-  };
-
-  if (engine.subscribe) {
-    try {
-      engine.subscribe({
-        onState: snapshot => handleSnapshot(snapshot),
-        onStatus: status => handleStatus(status),
-        onJob: job => {
-          if (job && job.snapshot) handleSnapshot(job.snapshot);
-        }
-      });
-    } catch (err) {
-      log('could not subscribe to cliamp events: ' + err.message);
-    }
-  }
-
-  // File creation time per path, used for "sort by date added". Filled with
-  // bounded concurrency and kept across queue reloads.
-  const createdCache = new Map();
-
-  async function fillCreated(paths) {
-    const todo = [];
-    const seen = new Set();
-    for (const p of paths) {
-      if (!p || seen.has(p) || createdCache.has(p) || !path.isAbsolute(p)) continue;
-      seen.add(p);
-      todo.push(p);
-    }
-    if (!todo.length) return;
-    if (createdCache.size + todo.length > MAX_CREATED_CACHE) createdCache.clear();
-    let next = 0;
-    const worker = async () => {
-      while (next < todo.length) {
-        const file = todo[next++];
-        try {
-          const stat = await fs.promises.stat(file);
-          const born = stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
-          createdCache.set(file, Math.round(born) || 0);
-        } catch (err) {
-          createdCache.set(file, 0);
-        }
-      }
-    };
-    const workers = [];
-    for (let i = 0; i < Math.min(STAT_CONCURRENCY, todo.length); i++) workers.push(worker());
-    await Promise.all(workers);
-  }
-
-  async function normalizeList(rawTracks) {
-    const paths = rawTracks.map(raw => (raw && typeof raw.path === 'string' ? canonicalPath(raw.path) : ''));
-    await fillCreated(paths);
-    const tracks = [];
-    for (let i = 0; i < rawTracks.length; i++) {
-      const raw = rawTracks[i];
-      const file = paths[i];
-      const index = Number.isInteger(raw.index) ? raw.index : i;
-      const id = file ? trackId(file) : null;
-      if (file && id) trackPaths.set(id, file);
-      const track = Object.assign({}, raw, { path: file || raw.path });
-      tracks.push(normalizeTrack(track, {
-        index,
-        id: id || undefined,
-        added: file ? createdCache.get(file) : 0
-      }));
-    }
-    return tracks;
-  }
-
-  let queueLoading = null;
-  let controlChain = Promise.resolve();
-
-  function serialControl(task) {
-    const next = controlChain.then(task, task);
-    controlChain = next.catch(() => {});
-    return next;
-  }
-
-  // Several SSE clients get the same "queue changed" broadcast at once; share
-  // one cliamp listing between them instead of spawning one per request.
-  function loadQueue(force) {
-    if (!force && queueCache && Date.now() - queueCache.at < 5000) {
-      return Promise.resolve(queueCache);
-    }
-    if (queueLoading) return queueLoading;
-    queueLoading = buildQueue().finally(() => { queueLoading = null; });
-    return queueLoading;
-  }
-
-  async function buildQueue() {
-    const result = await engine.listQueue();
-    const tracks = await normalizeList(result.tracks);
-    queueIndex = Number.isInteger(result.index) && result.index > 0
-      ? result.index
-      : (currentState ? currentState.index : result.index);
-    queueCache = {
-      at: Date.now(),
-      revision: queueRevision,
-      total: result.total || tracks.length,
-      index: queueIndex,
-      truncated: !!result.truncated,
-      tracks
-    };
-    return queueCache;
-  }
-
   async function currentArtFor(id) {
     const file = store.coverFile(id);
     if (file) {
@@ -811,29 +556,7 @@ function createServer(options) {
       if (asset) return asset;
     }
 
-    if (currentSnapshot && currentSnapshot.track) {
-      const currentPath = currentSnapshot.track.path;
-      if (currentPath && trackId(currentPath) === id) {
-        const url = currentSnapshot.track.album_art_url;
-        if (url && url.startsWith('http')) return { redirect: url };
-        if (url && url.startsWith('data:')) {
-          const data = dataArt(url);
-          if (data) return data;
-        }
-        if (url) {
-          const artFile = cliampArtFile(url, roots);
-          if (artFile) {
-            try {
-              const buffer = await fs.promises.readFile(artFile);
-              const info = sniffImage(buffer);
-              if (info) return { buffer, mime: info.mime };
-            } catch (err) {}
-          }
-        }
-      }
-    }
-
-    const trackPath = trackPaths.get(id);
+    const trackPath = library.pathFor(id);
     if (trackPath) {
       const resolved = await art.getForPath(trackPath);
       if (resolved) return resolved;
@@ -848,11 +571,6 @@ function createServer(options) {
   }
 
   function serveImage(res, image) {
-    if (image.redirect) {
-      res.writeHead(302, { Location: image.redirect, 'Cache-Control': 'private, max-age=3600' });
-      res.end();
-      return;
-    }
     const etag = '"' + crypto.createHash('sha1').update(image.buffer).digest('hex').slice(0, 16) + '"';
     res.writeHead(200, {
       'Content-Type': image.mime,
@@ -863,24 +581,9 @@ function createServer(options) {
     res.end(image.buffer);
   }
 
-  async function audioPathForId(id) {
-    let file = trackPaths.get(id);
-    if (!file && currentSnapshot && currentSnapshot.track && currentSnapshot.track.path &&
-      trackId(currentSnapshot.track.path) === id) {
-      file = currentSnapshot.track.path;
-    }
-    if (!file) {
-      try {
-        await loadQueue(false);
-        file = trackPaths.get(id);
-      } catch (err) {}
-    }
-    return file || null;
-  }
-
   async function serveAudio(req, res, id) {
-    const file = await audioPathForId(id);
-    if (!file) return sendError(res, 404, 'track not in queue');
+    const file = library.pathFor(id);
+    if (!file) return sendError(res, 404, 'track not in library');
     let stat;
     try {
       stat = await fs.promises.stat(file);
@@ -1062,38 +765,21 @@ function createServer(options) {
     }
 
     if (pathname === '/api/health' && method === 'GET') {
-      const status = engine.status ? engine.status() : { mode: 'stub', live: true };
-      return sendJson(res, 200, {
-        ok: status.live !== false,
-        engine: status,
-        paletteNames: PALETTE_NAMES
-      });
+      return sendJson(res, 200, Object.assign({ ok: true, paletteNames: PALETTE_NAMES }, status(), queueMeta()));
     }
 
     if (pathname === '/api/state' && method === 'GET') {
-      try {
-        const snapshot = await engine.state();
-        handleSnapshot(snapshot);
-        return sendJson(res, 200, currentState);
-      } catch (err) {
-        return sendError(res, 503, err.message);
-      }
+      return sendJson(res, 200, player.state());
     }
 
     if (pathname === '/api/queue' && method === 'GET') {
-      try {
-        const force = url.searchParams.get('refresh') === '1';
-        const queue = await loadQueue(force);
-        return sendJsonCompressed(req, res, 200, {
-          total: queue.total,
-          index: currentState ? currentState.index : queue.index,
-          playlistRevision: queueRevision,
-          truncated: queue.truncated,
-          tracks: queue.tracks
-        });
-      } catch (err) {
-        return sendError(res, 503, err.message);
-      }
+      const queue = library.queue();
+      return sendJsonCompressed(req, res, 200, {
+        total: queue.total,
+        playlistRevision: queue.revision,
+        truncated: queue.truncated,
+        tracks: queue.tracks
+      });
     }
 
     if (pathname === '/api/events' && method === 'GET') {
@@ -1103,53 +789,42 @@ function createServer(options) {
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no'
       });
+      const playerId = url.searchParams.get('player') || '';
+      const reportHere = /^[a-z0-9]{8,40}$/.test(playerId) && isThisMachine(req);
+      const wasOpen = player.open;
       clients.add(res);
-      pushInitial(res);
+      if (reportHere) player.connect(playerId, res);
+      res.write('retry: 3000\n\n');
+      sendEvent(res, 'status', Object.assign({ reportHere }, status()));
+      sendEvent(res, 'appearance', store.publicSettings());
+      sendEvent(res, 'state', player.state());
+      sendEvent(res, 'queue-meta', queueMeta());
+      if (player.open !== wasOpen) broadcast('status', status());
       ensureHeartbeat();
-      updatePolling();
       req.on('close', () => {
         clients.delete(res);
-        updatePolling();
+        if (reportHere && player.disconnect(playerId, res)) {
+          broadcast('state', player.state());
+          broadcast('status', status());
+        }
       });
       return;
     }
 
+    if (pathname === '/api/player' && method === 'POST') {
+      try {
+        const changed = isThisMachine(req) && player.update(await readJson(req));
+        if (changed) broadcast('state', player.state());
+        return sendJson(res, 200, { ok: true });
+      } catch (err) {
+        return sendError(res, err.status || 400, err.message);
+      }
+    }
+
     if (pathname === '/api/control' && method === 'POST') {
       try {
-        const body = await readJson(req);
-        const action = String(body.action || '');
-        if (typeof body.expectTrack === 'string' && body.expectTrack) {
-          // Conditional jump: only act if that track is still the current
-          // one. Every open browser may try to steer an automatic track
-          // change into its shown order; the first wins, the rest no-op.
-          const outcome = await serialControl(async () => {
-            const current = currentState && currentState.track ? currentState.track.id : '';
-            if (current !== body.expectTrack) return null;
-            const out = await engine.control(action, body);
-            if (out.snapshot) handleSnapshot(out.snapshot);
-            else {
-              try { handleSnapshot(await engine.state()); } catch (err) {}
-            }
-            return out;
-          });
-          return sendJson(res, 200, {
-            ok: true,
-            skipped: !outcome,
-            result: outcome ? outcome.result : null,
-            state: currentState
-          });
-        }
-        const { result, snapshot } = await engine.control(action, body);
-        // Jumping to a queue index does not change the queue itself; a real
-        // queue change bumps playlist_revision and handleSnapshot refreshes.
-        if (snapshot) handleSnapshot(snapshot);
-        if (!snapshot) {
-          try {
-            const fresh = await engine.state();
-            handleSnapshot(fresh);
-          } catch (err) {}
-        }
-        return sendJson(res, 200, { ok: true, result, state: currentState });
+        player.command(parseCommand(await readJson(req)));
+        return sendJson(res, 200, { ok: true });
       } catch (err) {
         return sendError(res, err.status || 400, err.message);
       }
@@ -1259,31 +934,20 @@ function createServer(options) {
     sendError(res, 404, 'not found');
   }
 
-  function playlistError(res, err) {
-    const status = err.status ||
-      (err.code === 'NOT_FOUND' ? 404
-        : err.code === 'BAD_REQUEST' ? 400
-          : err.code === 'CLIAMP_NOT_FOUND' ? 503
-            : 400);
-    sendError(res, status, err.message);
-  }
-
-  // Track ids from the browser map back to paths the server has already seen
-  // in the queue, a playlist, or the current track; arbitrary paths are never
-  // accepted.
+  // Track ids from the browser map back to paths the library already knows from
+  // the folder or a playlist; arbitrary paths are never accepted.
   function pathsForIds(ids) {
     if (!Array.isArray(ids)) return [];
     const out = [];
     for (const id of ids.slice(0, 20000)) {
       if (typeof id !== 'string' || !COVER_ID.test(id)) continue;
-      const file = trackPaths.get(id);
+      const file = library.pathFor(id);
       if (file) out.push(file);
     }
     return out;
   }
 
   async function routePlaylists(req, res, pathname, method) {
-    if (!engine.listPlaylists) return sendError(res, 501, 'playlists are not supported');
     const parts = pathname.split('/').slice(3);
     let name = '';
     if (parts.length && parts[0] !== '') {
@@ -1298,12 +962,12 @@ function createServer(options) {
     try {
       if (!name) {
         if (method === 'GET') {
-          return sendJson(res, 200, { playlists: await engine.listPlaylists() });
+          return sendJson(res, 200, { playlists: library.listPlaylists() });
         }
         if (method === 'POST') {
           const body = await readJson(req);
           const files = pathsForIds(body.ids);
-          const result = await engine.createPlaylist(body.name, files);
+          const result = library.createPlaylist(body.name, files);
           broadcast('playlists', { changed: result.name });
           return sendJson(res, 200, { ok: true, name: result.name, count: files.length });
         }
@@ -1311,16 +975,13 @@ function createServer(options) {
       }
 
       if (!sub && method === 'GET') {
-        const raw = await engine.showPlaylist(name);
-        const tracks = await normalizeList(raw);
         return sendJsonCompressed(req, res, 200, {
           name,
-          readonly: engine.isReadonlyPlaylist ? engine.isReadonlyPlaylist(name) : false,
-          tracks
+          tracks: await library.showPlaylist(name)
         });
       }
       if (!sub && method === 'DELETE') {
-        await engine.deletePlaylist(name);
+        library.deletePlaylist(name);
         broadcast('playlists', { deleted: name });
         return sendJson(res, 200, { ok: true });
       }
@@ -1328,33 +989,20 @@ function createServer(options) {
         const body = await readJson(req);
         const files = pathsForIds(body.ids);
         if (!files.length) return sendError(res, 400, 'no known tracks to add');
-        const result = await engine.addToPlaylist(name, files);
+        const result = library.addToPlaylist(name, files);
         broadcast('playlists', { changed: name });
         return sendJson(res, 200, Object.assign({ ok: true }, result));
       }
       if (sub === 'tracks' && method === 'DELETE' && parts.length === 3) {
         const index = Number(parts[2]);
         if (!/^\d+$/.test(parts[2])) return sendError(res, 400, 'invalid track index');
-        await engine.removeFromPlaylist(name, index);
+        library.removeFromPlaylist(name, index);
         broadcast('playlists', { changed: name });
         return sendJson(res, 200, { ok: true });
       }
-      if (sub === 'play' && method === 'POST' && parts.length === 2) {
-        const body = await readJson(req);
-        await engine.loadPlaylist(name);
-        const index = Number(body.index);
-        let result = null;
-        if (Number.isInteger(index) && index >= 0) {
-          const out = await engine.control('playIndex', { index });
-          result = out.result;
-          if (out.snapshot) handleSnapshot(out.snapshot);
-        }
-        try { handleSnapshot(await engine.state()); } catch (err) {}
-        return sendJson(res, 200, { ok: true, result, state: currentState });
-      }
       return sendError(res, 404, 'not found');
     } catch (err) {
-      return playlistError(res, err);
+      return sendError(res, err.status || 500, err.message);
     }
   }
 
@@ -1420,7 +1068,6 @@ function createServer(options) {
   });
 
   server.on('close', () => {
-    if (pollTimer) clearInterval(pollTimer);
     if (heartbeat) clearInterval(heartbeat);
     for (const client of clients) {
       try { client.end(); } catch (err) {}
@@ -1428,8 +1075,16 @@ function createServer(options) {
     clients.clear();
   });
 
-  server.app = app;
   return server;
+}
+
+function pickSource(explicit, remembered) {
+  if (explicit) return explicit;
+  const home = os.homedir();
+  const found = [remembered, path.join(home, 'Music'), path.join(home, 'OneDrive', 'Music')]
+    .find(dir => dir && fs.existsSync(dir));
+  if (!found) throw new Error('no music folder found; run: music-player <folder>');
+  return found;
 }
 
 async function start(opts, log) {
@@ -1438,20 +1093,18 @@ async function start(opts, log) {
     store.applyFlags(opts);
   }
 
-  const engine = new CliampEngine({
-    bin: opts.cliamp || 'cliamp',
-    noSpawn: !!opts.noSpawn,
-    source: opts.source || ''
-  });
+  const source = pickSource(opts.source, store.settings.source);
+  const library = new Library({ source, dir: store.dir });
   const art = new ArtResolver({ cacheDir: store.artCacheDir });
   const bindHost = opts.host || '127.0.0.1';
   const bindName = normalizeHostname(bindHost);
   const exposed = !isLocalHostname(bindName) && !isWildcardHost(bindName);
   const token = exposed || isWildcardHost(bindName) || opts.lan ? store.authToken() : '';
-  await engine.probe();
+  await library.scan();
+  if (opts.source) store.setSource(opts.source);
 
   const server = createServer({
-    engine,
+    library,
     store,
     art,
     log,
@@ -1489,16 +1142,9 @@ async function start(opts, log) {
   const localUrl = 'http://127.0.0.1:' + actualPort;
   const tokenUrl = token ? localUrl + '/?token=' + encodeURIComponent(token) : localUrl;
 
-  try {
-    const snapshot = await engine.state();
-    server.app.handleSnapshot(snapshot, { log });
-  } catch (err) {
-    log('state unavailable: ' + err.message);
-  }
-
-  log('music-player web listening at ' + localUrl);
-  log('cliamp ' + engine.status().version + ' (' + engine.status().mode + ')');
-  if (opts.source) log('source: ' + opts.source);
+  log('music-player listening at ' + localUrl);
+  log(library.tracks.length + ' songs in ' + source);
+  library.watch();
   if (token) {
     log('LAN access enabled; token stored at ' + store.tokenPath);
     const urls = networkUrls(actualPort, bindHost, token, 'local');
@@ -1520,13 +1166,13 @@ async function start(opts, log) {
   const shutdown = () => {
     log('shutting down');
     server.close();
-    engine.close();
+    library.close();
     setTimeout(() => process.exit(0), 200).unref();
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
 
-  return { server, engine, store, art, url: localUrl, token };
+  return { server, library, store, art, url: localUrl, token };
 }
 
 async function main(argv) {
@@ -1534,7 +1180,7 @@ async function main(argv) {
   try {
     opts = parseWebArgs(argv);
   } catch (err) {
-    console.error('music-player web: ' + err.message);
+    console.error('music-player: ' + err.message);
     if (/unknown option|requires a value|must be/.test(err.message)) {
       console.error('Run "music-player web --help" for usage.');
     }
@@ -1555,12 +1201,7 @@ async function main(argv) {
   try {
     await start(opts, log);
   } catch (err) {
-    if (err instanceof EngineError) {
-      console.error('music-player web: ' + err.message);
-      if (err.detail) console.error(err.detail);
-    } else {
-      console.error('music-player web: ' + err.message);
-    }
+    console.error('music-player: ' + err.message);
     process.exit(1);
   }
 }
@@ -1582,8 +1223,5 @@ module.exports = {
   parseByteRange,
   interfaceRank,
   networkUrls,
-  allowedArtRoots,
-  insideRoot,
-  cliampArtFile,
-  dataArt
+  pickSource
 };

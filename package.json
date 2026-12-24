@@ -1,7 +1,7 @@
 {
   "name": "@hell0beta/music-player-cli",
   "version": "1.4.0",
-  "description": "Generate self-contained vinyl record players, or control a live cliamp queue in the browser",
+  "description": "Play a folder of music as a vinyl record player in the browser, or build a single-file player",
   "publishConfig": {
     "access": "public"
   },
@@ -22,7 +22,7 @@
     "node": ">=14"
   },
   "scripts": {
-    "test": "node --test web/test/normalize.test.js web/test/images.test.js web/test/art.test.js web/test/store.test.js web/test/engine.test.js web/test/server.test.js web/test/qr.test.js web/test/playback.test.js"
+    "test": "node --test web/test/cli.test.js web/test/normalize.test.js web/test/images.test.js web/test/art.test.js web/test/store.test.js web/test/library.test.js web/test/player.test.js web/test/server.test.js web/test/qr.test.js web/test/playback.test.js"
   },
   "files": [
     "cli.js",
@@ -31,20 +31,22 @@
     "cli-usage.txt",
     "web/app.js",
     "web/art.js",
-    "web/engine.js",
     "web/images.js",
     "web/index.html",
     "web/favicon.svg",
     "web/icon-192.png",
     "web/icon-512.png",
+    "web/library.js",
     "web/manifest.webmanifest",
     "web/normalize.js",
     "web/playback.js",
+    "web/player.js",
     "web/qr.js",
     "web/qr-terminal.js",
     "web/server.js",
     "web/store.js",
-    "web/styles.css"
+    "web/styles.css",
+    "web/tags.js"
   ],
   "keywords": [
     "music",
@@ -53,8 +55,7 @@
     "html",
     "single-file",
     "audio",
-    "web",
-    "cliamp"
+    "web"
   ],
   "license": "MIT"
 }
