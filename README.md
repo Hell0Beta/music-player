@@ -122,10 +122,13 @@ music-player --img studio.jpg --cover sleeve.jpg --no-open
 
 - Includes subfolders (MP3, M4A, AAC, FLAC, Ogg, Opus, WAV, WebM; what plays depends on your browser) and picks up new songs while it runs
 - Reopens the last folder when you give none, then falls back to your Music folder
-- Playlists, saved on this computer
-- Collapsible, searchable queue with lazy-loaded album thumbnails
+- Playlists, saved on this computer, with a searchable Playlists view, inline **New playlist**, and a clearly labelled overflow menu for saving filtered songs or deleting the current playlist
+- Collapsible, searchable queue with lazy-loaded album thumbnails, clear queue/search state, and a **Showing** indicator with **Back to queue** when browsing a playlist or genre
+- Queue / Playlists / Genres tabs with live counts, searchable choosers, current-selection highlighting, and empty or error states
 - Play/pause, previous/next, scrubber, volume, shuffle, and repeat off/all/one
-- Appearance drawer: four palettes, custom backdrop with dimming, album art or brass-label vinyl, per-track cover overrides, and a fallback cover
+- Appearance drawer: four palettes, custom backdrop with dimming, local background folder slideshow, album art or brass-label vinyl, per-track cover overrides, and a fallback cover
+- Background slideshow reads a local folder of images without uploading them, rotates with a crossfade (disabled under reduced motion), shows folder name and image count, and stops or restores the saved backdrop cleanly
+- In Chromium browsers the background folder can be remembered on this device via IndexedDB and reconnected after reload; other browsers use a session-only folder picker and label that scope clearly
 - The terminal QR opens an independent phone player that streams the PC library and owns its transport and volume
 - “Connect phone” opens a QR for a phone remote that controls playback and volume on the PC
 - Live updates over Server-Sent Events; settings persist in the per-user config directory
@@ -167,6 +170,70 @@ New-NetFirewallRule -DisplayName "music-player web 7331" -Direction Inbound -Pro
 ```
 
 Run that in an Administrator PowerShell. Campus or guest Wi-Fi often blocks device-to-device traffic even with the firewall open; use a phone hotspot or a private tunnel such as Tailscale in that case.
+
+---
+
+## 🎼 Genres
+
+`music-player` can work out genres by listening to the songs, so wrong or missing tags don't matter. It runs on your own machine and needs Python, ffmpeg and Node 18+.
+
+```sh
+music-player genres --setup --dir D:\music-player-genre   # once; --dir is optional
+music-player genres ~/Music                              # identify and summarise
+music-player genres ~/Music --playlists                  # also save one playlist per genre
+```
+
+Open **Genres → Analyze songs** to fill in missing labels and audio measurements. Stop and resume from the same panel. The player saves the results in `genres.json` in the genre setup directory. Older labels get a one-time measurement pass without repeating genre classification. The command above uses the same cache. Use `--rescan` only to deliberately rebuild all results.
+
+A folder move keeps the results when filename, size and modification time still match unambiguously. Edited or renamed songs may need another scan. The player leaves your music files untouched.
+
+### Reading the track display
+
+Select the waveform icon next to Appearance to see the current shuffle mode, Journey phase and available measurements. Select it again or press Escape to close the panel.
+
+| Measurement | How to read it |
+| --- | --- |
+| Tempo | Estimated beats per minute. The detector can hear a beat at half or double the intended pace. |
+| Key | Estimated tonic and major or minor mode. An uncertain result is shown as unknown. |
+| Energy | A 0–100% estimate of intensity from loudness, brightness and rhythmic activity. |
+| Valence | A 0–100% estimate from darker to brighter, using musical mode, tempo and sound. Lyrics are outside the analysis. |
+| Loudness | Integrated LUFS across the track using [FFmpeg’s EBU R128 meter](https://ffmpeg.org/ffmpeg-filters.html#ebur128). A less negative number means a louder recording. |
+
+Tempo and key use representative windows within the first three minutes. A missing or uncertain reading can be a valid saved result, so the player can skip that track next time.
+
+### Shuffle modes
+
+Use the arrow beside shuffle to select a mode and turn it on. The shuffle icon toggles it off and back on. The phone remote can also select a mode. Play a track from a playlist or genre to keep the mix within that selection.
+
+| Mode | What it favors |
+| --- | --- |
+| Classic | Random picks, avoiding the current track when possible. |
+| Genre flow | Short runs of related genres and compatible transitions. |
+| Variety | More contrast between genres. |
+| Journey | A planned sequence of up to 16 upcoming songs. Opening builds into a peak and then cools down. Open the waveform panel to see the phase. The player plans the next sequence as needed. |
+| Sad | Ballads, emo and darker styles. |
+| Intimate | Acoustic, soul, R&B and quiet storm. |
+| Melancholy | Dream pop, shoegaze and wistful indie sounds. |
+| Late night | Cloud rap, downtempo and trip hop. |
+| Chill | Ambient, cloud rap, ballads, lounge and soft rock. |
+| Energize | The reverse of Chill, including house, trap and techno. |
+| Focus | Ambient, instrumental and minimalist styles. |
+| Gym | Hard rock, drum and bass and other driving styles. |
+| Party | Dance-pop, disco, funk and house. |
+
+These nine modes use the original Chill rules. Each mode multiplies a song’s transition weight by 2.35 for a preferred subgenre, 0.62 for a discouraged one, and 1 for both or neither. Repeating the current subgenre reduces that weight by 25%. Every song remains eligible over the cycle.
+
+Only Genre flow and Journey use audio measurements for sequencing. They can match tempo, favor neighboring or relative keys and avoid sharp jumps in loudness. The player never retunes or time-stretches the recording.
+
+The nine mood and activity modes share a rolling cooldown in the current player session. A track can come up again after 15 subsequent songs have started playing, even if you changed moods or playlists. If every song in a small playlist is on cooldown, the least recently played song becomes available first. Previous and direct selections still work. With repeat off, automatic mood playback stops after as many tracks as the source contains. Repeat all keeps the cooldown across rounds.
+
+The shuffle menu audits the whole library and only shows a mood or activity mode when at least 16 distinct tracks prefer it (the 15-song cooldown plus one). Visible modes show their preferred-track count. Missing or uncertain labels, neutral styles and overlapping preferences do not count. Counts refresh when the queue or genre labels change, including rescans, and the same rules apply on the phone remote. Classic, Genre flow, Variety and Journey are always available. If a saved mood falls below the threshold, the player switches to Classic without changing whether shuffle is on and without restarting playback.
+
+Genre flow, Variety and Journey still work through unplayed tracks before repeating. Journey plans a fresh sequence after a manual track selection or a change to the playing list.
+
+The design draws on [Schweiger et al. on consistency within playlists](https://zenodo.org/records/5624369), [Neto et al. on contrast in album sequencing](https://arxiv.org/abs/2408.04383) and [Gagnon and Peretz on tempo, musical mode and perceived emotion](https://pubmed.ncbi.nlm.nih.gov/29715736/). The mode targets and weights are design choices.
+
+Broad genres are usually right; subgenres are much rougher. The model is Essentia's [Discogs-EffNet](https://essentia.upf.edu/models.html), licensed CC BY-NC-SA 4.0 (non-commercial use).
 
 ---
 

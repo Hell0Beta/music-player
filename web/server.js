@@ -11,9 +11,11 @@ const { execFile } = require('child_process');
 
 const { PALETTE_NAMES } = require('../palettes');
 const { Library, AUDIO_TYPES } = require('./library');
+const { trackId } = require('./normalize');
 const { PlayerLink, parseCommand } = require('./player');
 const { AppStore } = require('./store');
 const { ArtResolver } = require('./art');
+const { GenreIndex } = require('./genres');
 const { MAX_UPLOAD_BYTES } = require('./images');
 const { qrMatrix, renderTerminalQr } = require('./qr-terminal');
 const DEFAULT_PORT = 7331;
@@ -181,7 +183,7 @@ function securityHeaders(res) {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
-    "img-src 'self' data: https:",
+    "img-src 'self' data: blob: https:",
     "media-src 'self'",
     "manifest-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
@@ -472,6 +474,22 @@ function openBrowser(url) {
   try { execFile(cmd, args, () => {}); } catch (err) {}
 }
 
+// Keep the strongest alternative styles as genre bridges.
+function shuffleGenreLabel(found) {
+  const label = { genre: found.genre, style: found.style };
+  if (found.features) label.features = found.features;
+  if (found.genre === 'Unsure' || !Array.isArray(found.styles)) return label;
+  const threshold = Math.max(0.08, found.score * 0.35);
+  const related = new Set();
+  for (const item of found.styles) {
+    if (item && typeof item.genre === 'string' && item.genre && item.genre !== found.genre &&
+        item.score >= threshold) related.add(item.genre);
+    if (related.size === 2) break;
+  }
+  if (related.size) label.related = Array.from(related);
+  return label;
+}
+
 function createServer(options) {
   const opts = options || {};
   const library = opts.library;
@@ -509,6 +527,57 @@ function createServer(options) {
 
   function broadcast(event, data) {
     for (const client of clients) sendEvent(client, event, data);
+  }
+
+  const genres = opts.genres || null;
+  let genreNotice = null;
+  // Progress arrives once per song; pages only need it about once a second.
+  if (genres) {
+    genres.onChange = result => {
+      if (!result) {
+        clearTimeout(genreNotice);
+        genreNotice = null;
+        broadcast('genres', {});
+      } else if (!genreNotice) {
+        genreNotice = setTimeout(() => {
+          genreNotice = null;
+          broadcast('genres', {});
+        }, 1000);
+        genreNotice.unref();
+      }
+    };
+  }
+
+  const libraryInfo = file => library.files.get(file);
+
+  function genreReport() {
+    const { unclassified, featurePending } = genres.analysisPlan(library.order, libraryInfo);
+    const tracks = {};
+    for (const file of library.order) {
+      const found = genres.get(file, libraryInfo(file));
+      if (found) tracks[trackId(file)] = shuffleGenreLabel(found);
+    }
+    return Object.assign({ unclassified, featurePending, tracks }, genres.status());
+  }
+
+  function routeGenres(req, res, pathname, method) {
+    if (!genres) return sendError(res, 404, 'not found');
+    if (pathname === '/api/genres' && method === 'GET') {
+      return sendJsonCompressed(req, res, 200, genreReport());
+    }
+    if (pathname === '/api/genres/scan' && method === 'POST') {
+      const problem = genres.problem();
+      if (problem) return sendError(res, 409, problem);
+      if (genres.state.running) return sendError(res, 409, 'genres are already being identified');
+      const todo = genres.analysisPlan(library.order, libraryInfo).files;
+      genres.scan(todo, libraryInfo).catch(err => log('genres: ' + err.message));
+      broadcast('genres', {});
+      return sendJson(res, 202, { ok: true, total: todo.length });
+    }
+    if (pathname === '/api/genres/scan' && method === 'DELETE') {
+      return sendJson(res, 200, { ok: true, stopped: genres.stop() });
+    }
+    return sendError(res, 404, 'not found');
   }
 
   function status() {
@@ -723,6 +792,9 @@ function createServer(options) {
       if (pathname === '/playback.js') {
         return serveStatic(res, 'playback.js', 'text/javascript; charset=utf-8');
       }
+      if (pathname === '/slideshow.js') {
+        return serveStatic(res, 'slideshow.js', 'text/javascript; charset=utf-8');
+      }
       if (pathname === '/favicon.svg') {
         return serveStatic(res, 'favicon.svg', 'image/svg+xml');
       }
@@ -911,6 +983,10 @@ function createServer(options) {
       return sendJson(res, 200, appearance);
     }
 
+    if (pathname === '/api/genres' || pathname.startsWith('/api/genres/')) {
+      return routeGenres(req, res, pathname, method);
+    }
+
     if (pathname === '/api/playlists' || pathname.startsWith('/api/playlists/')) {
       return routePlaylists(req, res, pathname, method);
     }
@@ -1068,6 +1144,8 @@ function createServer(options) {
   });
 
   server.on('close', () => {
+    clearTimeout(genreNotice);
+    if (genres) genres.stop();
     if (heartbeat) clearInterval(heartbeat);
     for (const client of clients) {
       try { client.end(); } catch (err) {}
@@ -1108,6 +1186,7 @@ async function start(opts, log) {
     store,
     art,
     log,
+    genres: new GenreIndex(),
     host: bindHost,
     token,
     allowHosts: opts.allowHosts
@@ -1207,6 +1286,7 @@ async function main(argv) {
 }
 
 module.exports = {
+  shuffleGenreLabel,
   main,
   start,
   createServer,

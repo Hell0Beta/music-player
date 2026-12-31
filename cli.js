@@ -263,6 +263,9 @@ function main() {
   if (command === 'build') return build(argv.slice(1));
   if (command === 'auto') return build(argv);
   if (command === 'web') return require('./web/server').main(argv.slice(1));
+  if (command === 'genres') {
+    return require('./web/genres').main(argv.slice(1)).catch(err => die(err.message));
+  }
   if (command === '--help' || command === '-h') return printUsage();
 
   const buildFlag = findBuildFlag(argv);

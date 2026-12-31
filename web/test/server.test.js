@@ -216,13 +216,20 @@ test('HTTP API serves the library, art, and uploads', async t => {
   assert.equal(res.status, 200);
   assert.match(res.headers['content-type'], /text\/html/);
   assert.match(res.body.toString('utf8'), /\/playback\.js/);
+  assert.match(res.body.toString('utf8'), /\/slideshow\.js/);
   assert.match(res.body.toString('utf8'), /\/app\.js/);
   assert.match(res.headers['content-security-policy'], /default-src 'self'/);
+  assert.match(res.headers['content-security-policy'], /img-src 'self' data: blob: https:/);
 
   res = await request(port, 'GET', '/playback.js');
   assert.equal(res.status, 200);
   assert.match(res.headers['content-type'], /text\/javascript/);
   assert.match(res.body.toString('utf8'), /MusicPlayback/);
+
+  res = await request(port, 'GET', '/slideshow.js');
+  assert.equal(res.status, 200);
+  assert.match(res.headers['content-type'], /text\/javascript/);
+  assert.match(res.body.toString('utf8'), /MusicSlideshow/);
 
   res = await request(port, 'GET', '/favicon.svg');
   assert.equal(res.status, 200);

@@ -27,6 +27,18 @@ const ui = {
   elapsed: $('elapsed'),
   remaining: $('remaining'),
   shuffleBtn: $('shuffleBtn'),
+  shuffleModeBtn: $('shuffleModeBtn'),
+  shuffleModeMenu: $('shuffleModeMenu'),
+  shuffleModeNote: $('shuffleModeNote'),
+  activeMix: $('activeMix'),
+  soundLine: $('soundLine'),
+  soundToggle: $('soundToggle'),
+  soundEmpty: $('soundEmpty'),
+  soundSummary: $('soundSummary'),
+  soundDetails: $('soundDetails'),
+  trackEnergy: $('trackEnergy'),
+  trackValence: $('trackValence'),
+  trackLoudness: $('trackLoudness'),
   prevBtn: $('prevBtn'),
   playBtn: $('playBtn'),
   nextBtn: $('nextBtn'),
@@ -54,6 +66,7 @@ const ui = {
   engineStatus: $('engineStatus'),
   backdrop: $('backdrop'),
   backdropImg: $('backdropImg'),
+  backdropNext: $('backdropNext'),
   appearanceToggle: $('appearanceToggle'),
   appearanceDrawer: $('appearanceDrawer'),
   appearanceClose: $('appearanceClose'),
@@ -64,6 +77,15 @@ const ui = {
   bgUpload: $('bgUpload'),
   bgClear: $('bgClear'),
   bgInput: $('bgInput'),
+  bgFolder: $('bgFolder'),
+  bgFolderReconnect: $('bgFolderReconnect'),
+  bgFolderClear: $('bgFolderClear'),
+  bgFolderInput: $('bgFolderInput'),
+  bgFilesInput: $('bgFilesInput'),
+  slideshowScope: $('slideshowScope'),
+  slideshowStatus: $('slideshowStatus'),
+  slideshowInterval: $('slideshowInterval'),
+  slideshowIntervalValue: $('slideshowIntervalValue'),
   coverUpload: $('coverUpload'),
   coverClear: $('coverClear'),
   coverInput: $('coverInput'),
@@ -73,7 +95,29 @@ const ui = {
   vinylSegmented: $('vinylSegmented'),
   toast: $('toast'),
   liveDot: $('liveDot'),
-  sourceSelect: $('sourceSelect'),
+  sourceTabs: $('sourceTabs'),
+  tabQueue: $('tabQueue'),
+  tabPlaylists: $('tabPlaylists'),
+  tabGenres: $('tabGenres'),
+  playlistTabCount: $('playlistTabCount'),
+  genreTabCount: $('genreTabCount'),
+  sourceCurrentName: $('sourceCurrentName'),
+  sourceBack: $('sourceBack'),
+  playlistPanel: $('playlistPanel'),
+  genrePanel: $('genrePanel'),
+  playlistSearch: $('playlistSearch'),
+  genreSearch: $('genreSearch'),
+  playlistNewBtn: $('playlistNewBtn'),
+  playlistNewForm: $('playlistNewForm'),
+  playlistNewName: $('playlistNewName'),
+  playlistNewCancel: $('playlistNewCancel'),
+  playlistChooser: $('playlistChooser'),
+  genreChooser: $('genreChooser'),
+  playlistNote: $('playlistNote'),
+  genreNote: $('genreNote'),
+  genreRefresh: $('genreRefresh'),
+  genreProgress: $('genreProgress'),
+  genreProgressBar: $('genreProgressBar'),
   sortSelect: $('sortSelect'),
   sortDir: $('sortDir'),
   playlistActions: $('playlistActions'),
@@ -81,8 +125,13 @@ const ui = {
   popoverTitle: $('popoverTitle'),
   popoverList: $('popoverList'),
   popoverForm: $('popoverForm'),
-  popoverName: $('popoverName')
+  popoverName: $('popoverName'),
+  genreBar: $('genreBar'),
+  genreStatus: $('genreStatus'),
+  genreBtn: $('genreBtn')
 };
+
+const Slideshow = window.MusicSlideshow;
 
 // The track list is virtualized: rows are a fixed 60px apart and only the
 // ones near the viewport exist in the DOM, so 20k-song queues stay cheap.
@@ -110,13 +159,50 @@ let lastVolumePercent = 75;
 let shadeTimer = null;
 let toastTimer = null;
 let drawerCloseTimer = null;
-let sidebarTimer = null;
+let slides = [];
 let searchTimer = null;
 let phoneErrorAt = 0;
 
 let view = loadView();
 let playlists = [];
+let playlistsLoaded = false;
 let playlistView = null;
+let playlistLoadError = '';
+let playlistCreating = false;
+let sourcePanel = 'queue';
+let queueLoaded = false;
+// Genres identified by the server, by track id. "genre:Rock" is a source like
+// a playlist name (names cannot contain ":", so the two never collide).
+const GENRE_PREFIX = 'genre:';
+let genres = { loaded: false, running: false, tracks: {} };
+let genreRequest = null;
+let genreStale = false;
+let genreKey = '{}';
+let genreMeta = '';
+let genreLoadError = '';
+let genreActionError = '';
+let genreActionPending = false;
+let genreRefreshing = false;
+
+const staticBackdrop = { src: '' };
+const slideshow = {
+  generation: 0,
+  active: false,
+  files: [],
+  urls: [],
+  broken: new Set(),
+  index: -1,
+  timer: null,
+  loading: false,
+  scope: 'session',
+  folderName: '',
+  handle: null,
+  remembered: null,
+  pendingReconnect: false,
+  interval: Slideshow.INTERVAL_DEFAULT,
+  statusMessage: ''
+};
+let slideshowInit = false;
 let viewTracks = [];
 let dataVersion = 0;
 let sortedCache = { key: '', list: [] };
@@ -156,6 +242,7 @@ const localMode = !remotePhone;
 const playerId = touchDevice ? '' : Math.random().toString(36).slice(2) + Date.now().toString(36);
 const deviceName = touchDevice ? 'this phone' : 'this computer';
 
+const initialSession = loadSession();
 const local = {
   track: null,
   trackId: '',
@@ -164,8 +251,13 @@ const local = {
   wantPlay: false,
   pendingSeek: null,
   duration: 0,
-  repeat: 'off',
-  shuffle: false,
+  repeat: ['all', 'one'].includes(initialSession.repeat) ? initialSession.repeat : 'off',
+  shuffle: initialSession.shuffle === true,
+  shuffleMode: validShuffleMode(initialSession.shuffleMode),
+  journey: null,
+  played: new Set(),
+  recentPlays: [],
+  moodCount: 0,
   volume: 100,
   lastVolume: 100,
   history: [],
@@ -290,6 +382,54 @@ function setLocalVolume(value, persist) {
 
 /* ---------- reporting to the phone remote ---------- */
 
+function validShuffleMode(value) {
+  return MusicPlayback.shuffleModes.includes(value) ? value : 'classic';
+}
+
+let moodAuditCache = { tracks: null, labels: null, counts: null };
+
+function moodCounts() {
+  if (!queueLoaded || !genres.loaded) return null;
+  const tracks = queue.tracks || [];
+  const labels = genres.tracks || {};
+  if (moodAuditCache.tracks === tracks && moodAuditCache.labels === labels && moodAuditCache.counts) {
+    return moodAuditCache.counts;
+  }
+  const counts = MusicPlayback.auditMoods(tracks, labels);
+  moodAuditCache = { tracks, labels, counts };
+  return counts;
+}
+
+function canUseShuffleMode(mode) {
+  if (!MusicPlayback.shuffleModes.includes(mode)) return false;
+  if (!MusicPlayback.isMoodMode(mode)) return true;
+  const counts = moodCounts();
+  return !counts || counts[mode] >= MusicPlayback.MOOD_COOLDOWN + 1;
+}
+
+function refreshMoodVisibility() {
+  if (!localMode || !queueLoaded || !genres.loaded) return;
+  if (!MusicPlayback.isMoodMode(local.shuffleMode)) return;
+  if (canUseShuffleMode(local.shuffleMode)) return;
+  setShuffle(local.shuffle, 'classic');
+}
+
+let labelCoverage = null;
+function shuffleUnlabeledCount() {
+  if (!genres.loaded) return null;
+  const list = localList();
+  const labels = genres.tracks;
+  if (labelCoverage && labelCoverage.list === list && labelCoverage.labels === labels) {
+    return labelCoverage.count;
+  }
+  const count = list.reduce((total, track) => {
+    const label = labels[track.id];
+    return total + (!label || !label.genre || label.genre === 'Unsure' ? 1 : 0);
+  }, 0);
+  labelCoverage = { list, labels, count };
+  return count;
+}
+
 function playerReport() {
   return {
     player: playerId,
@@ -298,6 +438,9 @@ function playerReport() {
     duration: localDuration(),
     volume: local.volume,
     shuffle: local.shuffle,
+    shuffleMode: local.shuffleMode,
+    shuffleUnlabeled: shuffleUnlabeledCount(),
+    journeyPhase: currentJourneyPhase(),
     repeat: local.repeat,
     index: Math.max(0, local.position),
     total: localList().length,
@@ -346,9 +489,13 @@ async function runCommand(command) {
     case 'seek': localSeek(command.value); break;
     case 'volume': setLocalVolume(command.value, true); break;
     case 'shuffle': setShuffle(command.value); break;
+    case 'shuffleMode':
+      if (canUseShuffleMode(command.value)) setShuffle(true, command.value);
+      break;
     case 'repeat': setRepeat(command.value); break;
     case 'report': reportPlayer(true); break;
     case 'playTrack': {
+      if (genreSource(command.source) && !genres.loaded) await loadGenres();
       let tracks = sourceList(command.source);
       if (!tracks) {
         const data = await api('/api/playlists/' + encodeURIComponent(command.source));
@@ -365,12 +512,14 @@ async function runCommand(command) {
 /* ---------- resuming after a reload ---------- */
 
 function saveSession() {
-  if (!localMode || !local.track) return;
+  if (!localMode) return;
+  const previous = local.track ? null : loadSession();
   try {
     localStorage.setItem('mp-session', JSON.stringify({
-      id: local.trackId,
-      position: localPosition(),
+      id: previous ? previous.id : local.trackId,
+      position: previous ? previous.position : localPosition(),
       shuffle: local.shuffle,
+      shuffleMode: local.shuffleMode,
       repeat: local.repeat
     }));
   } catch (err) {}
@@ -455,6 +604,7 @@ function localPause() {
 function setLocalTrack(track, autoplay) {
   local.track = track || null;
   local.trackId = trackKey(track);
+  if (usesGenreShuffle() && !usesMoodShuffle() && local.trackId) local.played.add(local.trackId);
   local.position = local.track
     ? MusicPlayback.resolveIndexById(localList(), local.trackId, local.position)
     : -1;
@@ -488,11 +638,81 @@ function localQueuePosition() {
   return local.position;
 }
 
-function localPushHistory(index) {
-  if (!local.shuffle || !Number.isInteger(index) || index < 0) return;
-  if (local.history[local.history.length - 1] === index) return;
-  local.history.push(index);
+function usesGenreShuffle() {
+  return local.shuffle && local.shuffleMode !== 'classic';
+}
+
+function usesMoodShuffle() {
+  return local.shuffle && MusicPlayback.isMoodMode(local.shuffleMode);
+}
+
+function localPushHistory(id) {
+  if (!local.shuffle || !id || local.history.at(-1) === id) return;
+  local.history.push(id);
   if (local.history.length > 100) local.history.shift();
+}
+
+function recentShuffleTracks(tracks) {
+  const previous = new Map(tracks.map(track => [track.id, track]));
+  return local.history.slice(-12)
+    .filter(id => id !== local.trackId)
+    .map(id => previous.get(id))
+    .filter(Boolean);
+}
+
+function currentJourneyPhase() {
+  const plan = local.journey;
+  return plan && plan.cursor ? MusicPlayback.journeyPhase(plan.cursor - 1, plan.ids.length) : '';
+}
+
+function pickNextMixTrack(tracks, current, options) {
+  if (options.mode !== 'journey') return MusicPlayback.genreNext(tracks, current, genres.tracks, options);
+  let plan = local.journey;
+  if (plan && plan.cursor < plan.ids.length) {
+    const id = plan.ids[plan.cursor];
+    const index = tracks.findIndex(track => track.id === id);
+    if (index >= 0 && !local.played.has(id) && id !== local.trackId) {
+      plan.cursor++;
+      return index;
+    }
+  }
+  const ids = MusicPlayback.planJourney(tracks, current, genres.tracks, options);
+  if (!ids.length) return -1;
+  local.journey = { ids, cursor: 1 };
+  return tracks.findIndex(track => track.id === ids[0]);
+}
+
+function nextGenreTrack(tracks, reason) {
+  const current = tracks.findIndex(track => track.id === local.trackId);
+  if (usesMoodShuffle()) {
+    // Repeat off controls duration, independently of which songs can play.
+    if (local.moodCount >= tracks.length) {
+      if (reason === 'ended' && local.repeat === 'off') return -1;
+      local.moodCount = 0;
+    }
+    const pick = tracks.length === 1 ? 0 : MusicPlayback.genreNext(tracks, current, genres.tracks, {
+      mode: local.shuffleMode,
+      played: MusicPlayback.moodExclusions(tracks, local.recentPlays, local.trackId),
+      recent: recentShuffleTracks(tracks),
+      random: Math.random
+    });
+    if (pick >= 0) local.moodCount++;
+    return pick;
+  }
+  const options = {
+    mode: local.shuffleMode,
+    played: local.played,
+    recent: recentShuffleTracks(tracks),
+    random: Math.random
+  };
+  const next = pickNextMixTrack(tracks, current, options);
+  if (next >= 0 || (reason === 'ended' && local.repeat === 'off')) return next;
+  // The current song is excluded from the first draw of a fresh cycle by
+  // genreNext. It can return later in that cycle, after another song plays.
+  local.played.clear();
+  local.journey = null;
+  if (tracks.length === 1) return 0;
+  return pickNextMixTrack(tracks, current, options);
 }
 
 function localRestart() {
@@ -516,22 +736,23 @@ function localNext(reason) {
     return;
   }
   const position = localQueuePosition();
-  if (position < 0) {
-    setLocalTrack(tracks[0], true);
-    return;
+  let next = 0;
+  if (usesGenreShuffle() && local.trackId) {
+    next = nextGenreTrack(tracks, reason);
+  } else if (position >= 0) {
+    next = MusicPlayback.nextIndex(position, tracks.length, {
+      repeat: reason === 'ended' ? local.repeat : 'all',
+      shuffle: local.shuffle,
+      random: Math.random
+    });
   }
-  const next = MusicPlayback.nextIndex(position, tracks.length, {
-    repeat: reason === 'ended' ? local.repeat : 'all',
-    shuffle: local.shuffle,
-    random: Math.random
-  });
   if (next < 0 || !tracks[next]) {
     local.wantPlay = false;
     ui.phoneAudio.pause();
     updateNowPlaying();
     return;
   }
-  localPushHistory(position);
+  localPushHistory(local.trackId);
   setLocalTrack(tracks[next], true);
 }
 
@@ -548,23 +769,32 @@ function localPrevious() {
   }
   const tracks = localList();
   if (!tracks.length) return;
-  const position = localQueuePosition();
-  const previous = MusicPlayback.previousIndex(position, tracks.length, {
-    shuffle: local.shuffle,
-    history: local.history
-  });
-  if (previous < 0 || !tracks[previous]) return;
-  if (local.shuffle && local.history.length) local.history.pop();
-  setLocalTrack(tracks[previous], true);
+  local.journey = null;
+  if (local.shuffle) {
+    while (local.history.length) {
+      const id = local.history.pop();
+      if (id === local.trackId) continue;
+      const previous = tracks.find(track => track.id === id);
+      if (previous) {
+        setLocalTrack(previous, true);
+        return;
+      }
+    }
+  }
+  const previous = MusicPlayback.previousIndex(localQueuePosition(), tracks.length);
+  if (previous >= 0) setLocalTrack(tracks[previous], true);
 }
 
 function localPlayFrom(track, source, sort, dir, tracks) {
   if (!track) return;
+  local.journey = null;
   if (local.source !== source) {
     local.history = [];
-  } else if (local.shuffle) {
-    localPushHistory(localQueuePosition());
+    local.played.clear();
+  } else if (track.id !== local.trackId) {
+    localPushHistory(local.trackId);
   }
+  local.moodCount = usesMoodShuffle() ? 1 : 0;
   local.source = source;
   local.sort = sort;
   local.dir = dir;
@@ -572,8 +802,21 @@ function localPlayFrom(track, source, sort, dir, tracks) {
   setLocalTrack(track, true);
 }
 
+function genreSource(name) {
+  return String(name || '').startsWith(GENRE_PREFIX) ? name.slice(GENRE_PREFIX.length) : '';
+}
+
+function sourceLabel(name) {
+  return genreSource(name) || name;
+}
+
 function sourceList(name) {
   if (!name) return queue.tracks || [];
+  const genre = genreSource(name);
+  if (genre) {
+    if (!genres.loaded) return null;
+    return (queue.tracks || []).filter(track => genres.tracks[track.id] && genres.tracks[track.id].genre === genre);
+  }
   return playlistView && playlistView.name === name ? playlistView.tracks : null;
 }
 
@@ -582,7 +825,10 @@ function rebuildLocalList() {
   if (!localMode) return;
   const tracks = sourceList(local.source);
   if (!tracks) return;
+  const old = local.list;
   local.list = sortTracks(tracks, local.sort, local.dir);
+  if (local.journey && (!old || old.length !== local.list.length ||
+      old.some((track, i) => track.id !== local.list[i].id))) local.journey = null;
   localQueuePosition();
 }
 
@@ -590,7 +836,6 @@ function adoptShownSort() {
   if (!localMode || local.source !== view.source) return;
   local.sort = view.sort;
   local.dir = view.dir;
-  local.history = [];
   rebuildLocalList();
 }
 
@@ -601,9 +846,8 @@ function syncLocalTrack() {
   if (!local.track) {
     const session = loadSession();
     const last = tracks.find(track => track.id === session.id);
-    local.shuffle = !!session.shuffle;
-    if (session.repeat === 'all' || session.repeat === 'one') local.repeat = session.repeat;
     setLocalTrack(last || tracks[0], false);
+    if (usesMoodShuffle()) local.moodCount = 1;
     if (last && session.position > 0) local.pendingSeek = Number(session.position);
     return;
   }
@@ -727,10 +971,88 @@ function scheduleQueueRender() {
   searchTimer = setTimeout(renderQueue, 120);
 }
 
-function markSidebarSliding() {
+// Shows or hides the sidebar. The layout changes once, then everything slides
+// from where it was to where it now is. Only transforms are animated, so the
+// browser does not lay out the page again on every frame.
+function slideLayout(change) {
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const parts = Array.from(document.querySelectorAll(
+    '.now-label, .appearance-toggle, .disc-stage, .track-info, .status-strip > span, .hint'));
+  const info = parts.find(part => part.classList.contains('track-info'));
+  const box = element => element.getBoundingClientRect();
+  const measure = () => ({
+    parts: parts.map(box),
+    info: box(info),
+    sidebar: box(ui.sidebar),
+    scrubber: box(ui.scrubber),
+    remaining: box(ui.remaining),
+    surface: surfaceBox()
+  });
+
+  // Measured mid-slide too, so a quick second click carries on from there.
+  const from = still ? null : measure();
+  slides.forEach(slide => slide.cancel());
+  slides = [];
+  change();
+  if (still) return;
+  const to = measure();
+
+  const slide = (element, start, end, pseudoElement) => {
+    slides.push(element.animate([start, end], {
+      duration: 320,
+      easing: 'cubic-bezier(.4, 0, .2, 1)',
+      pseudoElement
+    }));
+  };
+  const settle = (element, transform, pseudoElement) =>
+    slide(element, { transform }, { transform: 'none' }, pseudoElement);
+
+  // Kept visible until it is fully out. Set once: animating an inherited
+  // property would restyle every row on every frame.
+  ui.sidebar.style.visibility = 'visible';
   ui.shell.classList.add('is-sliding');
-  clearTimeout(sidebarTimer);
-  sidebarTimer = setTimeout(() => ui.shell.classList.remove('is-sliding'), 400);
+  slide(ui.sidebar,
+    { transform: `translateX(${from.sidebar.left}px)` },
+    { transform: `translateX(${to.sidebar.left}px)` });
+  slides[0].onfinish = () => {
+    ui.sidebar.style.visibility = '';
+    ui.shell.classList.remove('is-sliding');
+  };
+
+  parts.forEach((part, i) => {
+    const a = from.parts[i];
+    const b = to.parts[i];
+    // Centred text keeps its centre; everything else keeps its left edge.
+    const x = part.classList.contains('hint')
+      ? (a.left + a.right - b.left - b.right) / 2
+      : a.left - b.left;
+    const y = a.top - b.top;
+    if (Math.abs(x) + Math.abs(y) > 0.5) settle(part, `translate(${x}px, ${y}px)`);
+  });
+
+  // The card and seek bar also change width: stretch them, and keep the time
+  // at the end of the bar.
+  const ratio = from.surface.width / to.surface.width;
+  if (from.surface.left !== to.surface.left || ratio !== 1) {
+    const x = from.surface.left + from.surface.width / 2 - to.surface.left - to.surface.width / 2;
+    const transform = `translateX(${x}px) scaleX(${ratio})`;
+    settle(ui.playerCard, transform, '::before');
+    settle(ui.queuePosition.parentElement, transform, '::before');
+  }
+  const barRatio = from.scrubber.width / to.scrubber.width;
+  if (Math.abs(barRatio - 1) > 0.001) {
+    settle(ui.scrubber, `scaleX(${barRatio})`);
+    const moved = from.info.left - to.info.left;
+    settle(ui.remaining, `translateX(${from.remaining.right - to.remaining.right - moved}px)`);
+  }
+}
+
+// Where the card's surface (a pseudo-element) is right now, mid-slide or not.
+function surfaceBox() {
+  const card = ui.playerCard.getBoundingClientRect();
+  const matrix = new DOMMatrix(getComputedStyle(ui.playerCard, '::before').transform);
+  const width = card.width * matrix.a;
+  return { left: card.left + matrix.e + (card.width - width) / 2, width };
 }
 
 async function api(path, options) {
@@ -841,6 +1163,7 @@ function updateNowPlaying() {
 
   const playing = localMode ? localPlaying() : !!(snapshot && snapshot.state === 'playing');
   ui.playerCard.classList.toggle('is-playing', !!playing);
+  ui.shell.classList.toggle('is-playing', !!playing);
   ui.liveDot.classList.toggle('is-live', !!playing);
   ui.playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
   ui.playBtn.setAttribute('title', playing ? 'Pause' : 'Play');
@@ -848,6 +1171,7 @@ function updateNowPlaying() {
   const shuffle = localMode ? local.shuffle : !!(snapshot && snapshot.shuffle);
   ui.shuffleBtn.classList.toggle('is-active', shuffle);
   ui.shuffleBtn.setAttribute('aria-pressed', shuffle ? 'true' : 'false');
+  updateShuffleMenu();
 
   const repeat = localMode
     ? local.repeat
@@ -960,15 +1284,17 @@ function renderQueue() {
   if (!tracks) {
     viewTracks = [];
     filteredTracks = [];
-    ui.queueCount.textContent = view.source;
-    showPlaceholder('Loading playlist…');
+    ui.queueCount.textContent = sourceLabel(view.source);
+    showPlaceholder(genreSource(view.source) ? 'Loading genres…' : 'Loading playlist…');
     return;
   }
   viewTracks = tracks;
-  filteredTracks = query ? tracks.filter(track => searchText(track).includes(query)) : tracks;
+  filteredTracks = query
+    ? tracks.filter(track => (searchText(track) + ' ' + genreText(track).toLowerCase()).includes(query))
+    : tracks;
 
   const noun = n => n + (n === 1 ? ' song' : ' songs');
-  const prefix = view.source ? view.source + ' · ' : '';
+  const prefix = view.source ? sourceLabel(view.source) + ' · ' : '';
   ui.queueCount.textContent = prefix + (query
     ? filteredTracks.length + ' of ' + noun(tracks.length)
     : noun(tracks.length));
@@ -976,6 +1302,8 @@ function renderQueue() {
   if (!filteredTracks.length) {
     showPlaceholder(query
       ? 'No songs match "' + ui.search.value.trim() + '".'
+      : genreSource(view.source)
+        ? 'No songs in this genre.'
       : view.source
         ? 'This playlist is empty. Use + on a song to add it.'
         : queue.truncated
@@ -1082,7 +1410,8 @@ function buildRow(track, pos) {
   title.textContent = track.title;
   const sub = document.createElement('span');
   sub.className = 'track-sub';
-  sub.textContent = [track.artist, track.album].filter(Boolean).join(' · ') || 'Unknown artist';
+  const genreName = genreText(track);
+  sub.textContent = [track.artist, genreName || track.album].filter(Boolean).join(' · ') || 'Unknown artist';
   copy.append(title, sub);
 
   const state = document.createElement('span');
@@ -1136,11 +1465,14 @@ function updateLibraryBar() {
   ui.sortSelect.value = view.sort;
   ui.sortDir.dataset.dir = view.dir;
   const label = view.dir === 'desc' ? 'Descending' : 'Ascending';
-  ui.sortDir.setAttribute('aria-label', label);
-  ui.sortDir.title = label;
-  ui.sourceSelect.value = view.source;
-  ui.search.setAttribute('aria-label', view.source ? 'Search playlist' : 'Search queue');
-  ui.tracklist.setAttribute('aria-label', view.source ? 'Songs in ' + view.source : 'Songs in queue');
+  ui.sortDir.setAttribute('aria-label', 'Sort ' + label.toLowerCase() + ' · reverse order');
+  ui.sortDir.title = 'Sorted ' + label.toLowerCase() + ' — click to reverse';
+  const target = view.source
+    ? (genreSource(view.source) ? 'genre ' + sourceLabel(view.source) : 'playlist ' + sourceLabel(view.source))
+    : 'queue';
+  ui.search.setAttribute('aria-label', 'Search ' + target);
+  ui.search.placeholder = view.source ? 'Search ' + sourceLabel(view.source) : 'Search songs, artists, albums';
+  ui.tracklist.setAttribute('aria-label', view.source ? 'Songs in ' + sourceLabel(view.source) : 'Songs in queue');
 }
 
 function setSort(sort) {
@@ -1165,40 +1497,450 @@ function toggleSortDir() {
 
 function setSource(name) {
   const value = name || '';
-  if (value === view.source && (value === '' || playlistView)) return;
+  const isGenre = !!genreSource(value);
+  if (value === view.source &&
+    (value === '' || isGenre || (playlistView && playlistView.name === value))) return;
   view.source = value;
   saveView();
   updateLibraryBar();
   ui.tracklist.scrollTop = 0;
-  if (value) {
+  if (value && !isGenre) {
     if (!playlistView || playlistView.name !== value) playlistView = null;
+    renderSourceOptions();
     renderQueue();
     loadPlaylistView(value);
   } else {
     playlistView = null;
+    renderSourceOptions();
     renderQueue();
   }
 }
 
-function renderSourceOptions() {
-  const options = [new Option('Queue', '')];
-  for (const playlist of playlists) {
-    options.push(new Option(playlist.name + ' (' + playlist.count + ')', playlist.name));
+function genreCounts() {
+  const counts = new Map();
+  for (const track of queue.tracks || []) {
+    const found = genres.tracks[track.id];
+    if (found) counts.set(found.genre, (counts.get(found.genre) || 0) + 1);
   }
-  ui.sourceSelect.replaceChildren(...options);
-  if (view.source && !playlists.some(p => p.name === view.source)) {
+  return counts;
+}
+
+function sortedGenreCounts() {
+  return Array.from(genreCounts()).sort((a, b) =>
+    (b[1] - a[1]) || a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }));
+}
+
+function activeSourcePanel() {
+  if (sourcePanel !== 'queue') return sourcePanel;
+  if (genreSource(view.source)) return 'genres';
+  return view.source ? 'playlists' : 'queue';
+}
+
+function focusActiveSourceTab() {
+  const panel = activeSourcePanel();
+  const tab = panel === 'playlists' ? ui.tabPlaylists
+    : panel === 'genres' ? ui.tabGenres : ui.tabQueue;
+  tab.focus({ preventScroll: true });
+}
+
+function selectSourceTab(panel) {
+  const target = panel === 'playlists' || panel === 'genres' ? panel : 'queue';
+  if (target !== 'playlists' && !ui.playlistNewForm.hidden) closePlaylistForm(false);
+  if (target === 'queue') {
+    sourcePanel = 'queue';
+    if (view.source) setSource('');
+    else renderSourceOptions();
+    return;
+  }
+  sourcePanel = sourcePanel === target ? 'queue' : target;
+  renderSourceOptions();
+}
+
+function closeSourcePanel(focusTab) {
+  if (!ui.playlistNewForm.hidden) closePlaylistForm(false);
+  sourcePanel = 'queue';
+  renderSourceOptions();
+  if (focusTab) focusActiveSourceTab();
+}
+
+function findChooserButton(container, value) {
+  for (const button of container.querySelectorAll('.chooser-item')) {
+    if (button.dataset.source === value) return button;
+  }
+  return null;
+}
+
+function setChooserEmpty(container, title, copy, withClear) {
+  const empty = document.createElement('div');
+  empty.className = 'chooser-empty';
+  const strong = document.createElement('strong');
+  strong.textContent = title;
+  const text = document.createElement('span');
+  text.textContent = copy;
+  empty.append(strong, text);
+  if (withClear) {
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'chooser-link';
+    clear.dataset.clear = '1';
+    clear.textContent = 'Clear search';
+    empty.append(clear);
+  }
+  container.replaceChildren(empty);
+}
+
+function chooserButton(name, count, sourceValue, active) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'chooser-item' + (active ? ' is-current' : '');
+  button.dataset.source = sourceValue;
+  button.setAttribute('aria-pressed', active ? 'true' : 'false');
+  if (active) button.setAttribute('aria-current', 'true');
+  button.setAttribute('aria-label', name + ', ' + count + (count === 1 ? ' song' : ' songs') +
+    (active ? ', current' : ''));
+  const label = document.createElement('span');
+  label.className = 'chooser-name';
+  label.textContent = name;
+  const meta = document.createElement('span');
+  meta.className = 'chooser-meta';
+  meta.textContent = String(count);
+  meta.title = count === 1 ? '1 song' : count + ' songs';
+  button.append(label, meta);
+  if (active) {
+    const check = document.createElement('span');
+    check.className = 'chooser-check';
+    check.setAttribute('aria-hidden', 'true');
+    check.innerHTML = '<svg viewBox="0 0 24 24" fill="none"><path d="M5 12.5l4.2 4.2L19 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    button.append(check);
+  }
+  return button;
+}
+
+function renderPlaylistChooser() {
+  const container = ui.playlistChooser;
+  const focusedSource = container.contains(document.activeElement)
+    ? document.activeElement.dataset.source : null;
+  const query = ui.playlistSearch.value.trim();
+  const lower = query.toLowerCase();
+  const items = playlists.filter(playlist => !lower || playlist.name.toLowerCase().includes(lower));
+  if (!playlists.length) {
+    if (playlistLoadError) {
+      setChooserEmpty(container, 'Playlists unavailable', playlistLoadError);
+    } else {
+      setChooserEmpty(container, 'No playlists yet',
+        'Use New playlist to start one, or press + on a song to add it.');
+    }
+  } else if (!items.length) {
+    setChooserEmpty(container, 'No playlists match “' + query + '”.',
+      'Try another name or clear the search.', true);
+  } else {
+    container.replaceChildren(...items.map(playlist =>
+      chooserButton(playlist.name, Number(playlist.count) || 0, playlist.name,
+        view.source === playlist.name)));
+  }
+  const showNote = !!playlistLoadError && playlists.length > 0;
+  ui.playlistNote.hidden = !showNote;
+  ui.playlistNote.textContent = showNote ? 'Could not refresh playlists: ' + playlistLoadError : '';
+  if (focusedSource !== null && focusedSource !== undefined) {
+    const restored = findChooserButton(container, focusedSource);
+    if (restored) restored.focus({ preventScroll: true });
+  }
+}
+
+function renderGenreChooser() {
+  const container = ui.genreChooser;
+  const focusedSource = container.contains(document.activeElement)
+    ? document.activeElement.dataset.source : null;
+  const entries = sortedGenreCounts();
+  const query = ui.genreSearch.value.trim();
+  const lower = query.toLowerCase();
+  const items = entries.filter(([genre]) => !lower || genre.toLowerCase().includes(lower));
+  const left = Number(genres.unclassified) || 0;
+  const pending = Number(genres.featurePending) || 0;
+  if (!genres.loaded && !genreLoadError) {
+    setChooserEmpty(container, 'Loading genres…', 'Checking your record shelf for identified genres.');
+  } else if (!entries.length) {
+    if (genreLoadError) {
+      setChooserEmpty(container, 'Genres unavailable', genreLoadError);
+    } else if (genres.running) {
+      setChooserEmpty(container, 'Identifying genres…', 'Genres appear here as songs finish listening.');
+    } else if (genres.problem) {
+      setChooserEmpty(container, 'No genres yet', 'The genre model is not installed. Run the setup command shown above.');
+    } else if (left > 0) {
+      setChooserEmpty(container, 'No genres yet', 'Choose Analyze songs to detect genres and measure the audio.');
+    } else if (!(queue.tracks || []).length) {
+      setChooserEmpty(container, 'No songs yet', 'Add music to your folder, then identify genres.');
+    } else {
+      setChooserEmpty(container, 'No genres yet', 'Use Analyze songs to identify genres and moods.');
+    }
+  } else if (!items.length) {
+    setChooserEmpty(container, 'No genres match “' + query + '”.',
+      'Try another genre or clear the search.', true);
+  } else {
+    container.replaceChildren(...items.map(([genre, count]) =>
+      chooserButton(genre, count, GENRE_PREFIX + genre, view.source === GENRE_PREFIX + genre)));
+  }
+  if (focusedSource !== null && focusedSource !== undefined) {
+    const restored = findChooserButton(container, focusedSource);
+    if (restored) restored.focus({ preventScroll: true });
+  }
+}
+
+function renderGenreBar() {
+  const left = Number(genres.unclassified) || 0;
+  let text = '';
+  let button = '';
+  let action = 'scan';
+  if (!genres.loaded && !genreLoadError) {
+    text = 'Loading genres…';
+  } else if (genres.running) {
+    text = 'Analyzing audio · ' + (Number(genres.done) || 0) + ' / ' + (Number(genres.total) || 0);
+    button = 'Stop';
+    action = 'stop';
+  } else if (genres.error || genreActionError) {
+    text = 'Genres: ' + (genres.error || genreActionError);
+    if (!genres.problem) {
+      button = 'Retry';
+      action = 'scan';
+    }
+  } else if (genreLoadError) {
+    text = 'Could not load genres: ' + genreLoadError;
+    button = 'Retry';
+    action = 'reload';
+  } else if ((left || pending) && genres.problem) {
+    text = 'Genre model not installed. Run: music-player genres --setup';
+  } else if (left || pending) {
+    const total = left + pending;
+    text = total + (total === 1 ? ' song needs' : ' songs need') + ' analysis';
+    if (genres.failed) text = total + (total === 1 ? ' song still needs' : ' songs still need') + ' analysis. Check unreadable files.';
+    button = genres.failed ? 'Retry' : 'Analyze songs';
+    action = 'scan';
+  } else if (genres.loaded && sortedGenreCounts().length) {
+    text = 'Audio analysis up to date';
+  } else if (genres.loaded) {
+    text = (queue.tracks || []).length ? 'No genres yet' : 'No songs to identify yet';
+  }
+  ui.genreStatus.textContent = text;
+  ui.genreStatus.title = genres.problem || text;
+  ui.genreBtn.textContent = button;
+  ui.genreBtn.dataset.action = action;
+  ui.genreBtn.hidden = !button;
+  ui.genreBtn.disabled = genreActionPending;
+  const total = Number(genres.total) || 0;
+  const done = Number(genres.done) || 0;
+  const percent = total > 0 ? clamp(Math.round((done / total) * 100), 0, 100) : 0;
+  ui.genreProgress.hidden = !genres.running;
+  ui.genreProgress.setAttribute('aria-valuenow', String(percent));
+  ui.genreProgressBar.style.width = percent + '%';
+  ui.genreRefresh.disabled = genreRefreshing;
+  ui.genreRefresh.setAttribute('aria-busy', genreRefreshing ? 'true' : 'false');
+  ui.genreTabCount.textContent = genres.running
+    ? done + '/' + total
+    : (genres.loaded ? String(sortedGenreCounts().length) : '…');
+  ui.tabGenres.classList.toggle('is-busy', !!genres.running);
+}
+
+function renderSourceOptions() {
+  const counts = genreCounts();
+  const genre = genreSource(view.source);
+  // Until playlists, genres, and songs have loaded, a remembered source cannot be checked.
+  const missingPlaylist = !genre && playlistsLoaded && !playlists.some(p => p.name === view.source);
+  const missingGenre = !!genre && genres.loaded && queue.tracks.length && !counts.has(genre);
+  if (view.source && (missingPlaylist || missingGenre)) {
+    sourcePanel = 'queue';
     setSource('');
     return;
   }
-  ui.sourceSelect.value = view.source;
+  ui.playlistTabCount.textContent = String(playlists.length);
+  const panel = activeSourcePanel();
+  ui.playlistPanel.hidden = sourcePanel !== 'playlists';
+  ui.genrePanel.hidden = sourcePanel !== 'genres';
+  for (const tab of [ui.tabQueue, ui.tabPlaylists, ui.tabGenres]) {
+    const selected = tab.dataset.panel === panel;
+    tab.classList.toggle('is-active', selected);
+    tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+    tab.tabIndex = selected ? 0 : -1;
+  }
+  ui.sourceCurrentName.textContent = view.source
+    ? (genre ? 'Genre' : 'Playlist') + ' · ' + sourceLabel(view.source)
+    : 'Queue';
+  ui.sourceBack.hidden = !view.source;
+  renderPlaylistChooser();
+  renderGenreChooser();
+  renderGenreBar();
+}
+
+function chooseSource(value) {
+  setSource(value);
+  closeSourcePanel(true);
+}
+
+function onSourceTabsKey(event) {
+  const tabs = [ui.tabQueue, ui.tabPlaylists, ui.tabGenres];
+  const tab = event.target.closest ? event.target.closest('.source-tab') : null;
+  const index = tabs.indexOf(tab);
+  if (index < 0) return;
+  let next = -1;
+  if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+  else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = tabs.length - 1;
+  if (next < 0) return;
+  event.preventDefault();
+  const target = tabs[next];
+  target.focus();
+  selectSourceTab(target.dataset.panel);
+}
+
+function openPlaylistForm() {
+  ui.playlistNewForm.hidden = false;
+  ui.playlistNewBtn.setAttribute('aria-expanded', 'true');
+  ui.playlistNewName.value = '';
+  ui.playlistNewName.focus();
+}
+
+function closePlaylistForm(returnFocus) {
+  ui.playlistNewForm.hidden = true;
+  ui.playlistNewBtn.setAttribute('aria-expanded', 'false');
+  ui.playlistNewName.value = '';
+  if (returnFocus) ui.playlistNewBtn.focus();
+}
+
+async function submitNewPlaylist(event) {
+  event.preventDefault();
+  if (playlistCreating) return;
+  const name = ui.playlistNewName.value.trim();
+  const problem = playlistNameError(name);
+  if (problem) {
+    toast(problem, true);
+    ui.playlistNewName.focus();
+    return;
+  }
+  const existing = findPlaylist(name);
+  if (existing) {
+    toast('A playlist named “' + existing.name + '” already exists.', true);
+    ui.playlistNewName.focus();
+    return;
+  }
+  const submit = ui.playlistNewForm.querySelector('button[type="submit"]');
+  playlistCreating = true;
+  if (submit) submit.disabled = true;
+  try {
+    const data = await api('/api/playlists', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, ids: [] })
+    });
+    toast('Created ' + data.name);
+    closePlaylistForm(false);
+    await loadPlaylists();
+    chooseSource(data.name);
+  } catch (err) {
+    toast(err.message, true);
+    ui.playlistNewName.focus();
+  } finally {
+    playlistCreating = false;
+    if (submit) submit.disabled = false;
+  }
+}
+
+function genreText(track) {
+  const found = genres.tracks[track.id];
+  if (!found) return '';
+  return found.genre === 'Unsure' ? 'Unsure genre' : found.style;
+}
+
+// One request at a time; news that arrives meanwhile triggers one more.
+function loadGenres() {
+  if (genreRequest) {
+    genreStale = true;
+    return genreRequest;
+  }
+  genreRequest = (async () => {
+    try {
+      const data = await api('/api/genres');
+      genres = Object.assign({ loaded: true, tracks: {} }, data);
+      genreLoadError = '';
+      const key = JSON.stringify(genres.tracks);
+      const meta = JSON.stringify([
+        genres.running, genres.done, genres.total, genres.failed, genres.error, genres.problem,
+        genres.unclassified, genres.featurePending, genres.loaded
+      ]);
+      const tracksChanged = key !== genreKey;
+      if (tracksChanged || meta !== genreMeta) {
+        genreKey = key;
+        genreMeta = meta;
+        if (tracksChanged) {
+          dataVersion++;
+          if (genreSource(local.source)) rebuildLocalList();
+          renderQueue();
+        }
+        refreshMoodVisibility();
+        renderSourceOptions();
+        updateShuffleMenu();
+        reportPlayer();
+      } else {
+        renderGenreBar();
+      }
+    } catch (err) {
+      genreLoadError = err.message || 'Request failed';
+      renderSourceOptions();
+      updateShuffleMenu();
+    }
+  })().finally(() => {
+    genreRequest = null;
+    if (genreStale) {
+      genreStale = false;
+      loadGenres();
+    }
+  });
+  return genreRequest;
+}
+
+async function onGenreButton() {
+  if (genreActionPending) return;
+  const action = ui.genreBtn.dataset.action || (genres.running ? 'stop' : 'scan');
+  if (action === 'reload') {
+    await onGenreRefresh();
+    return;
+  }
+  genreActionPending = true;
+  genreActionError = '';
+  renderGenreBar();
+  try {
+    await api('/api/genres/scan', { method: genres.running ? 'DELETE' : 'POST' });
+    await loadGenres();
+  } catch (err) {
+    genreActionError = err.message || 'Genre request failed';
+    toast(err.message, true);
+  } finally {
+    genreActionPending = false;
+    renderSourceOptions();
+  }
+}
+
+async function onGenreRefresh() {
+  if (genreRefreshing) return;
+  genreRefreshing = true;
+  genreActionError = '';
+  renderGenreBar();
+  try {
+    await loadGenres();
+    if (genreLoadError) toast(genreLoadError, true);
+  } finally {
+    genreRefreshing = false;
+    renderSourceOptions();
+  }
 }
 
 async function loadPlaylists() {
   try {
     const data = await api('/api/playlists');
     playlists = Array.isArray(data.playlists) ? data.playlists : [];
+    playlistsLoaded = true;
+    playlistLoadError = '';
   } catch (err) {
-    playlists = [];
+    playlistLoadError = err.message || 'Request failed';
   }
   renderSourceOptions();
 }
@@ -1213,6 +1955,7 @@ async function loadPlaylistView(name) {
     };
     dataVersion++;
     if (local.source === name) rebuildLocalList();
+    renderSourceOptions();
     renderQueue();
     if (localMode) updateNowPlaying();
   } catch (err) {
@@ -1290,6 +2033,7 @@ async function deleteCurrentPlaylist() {
   try {
     await api('/api/playlists/' + encodeURIComponent(name), { method: 'DELETE' });
     toast('Deleted ' + name);
+    sourcePanel = 'queue';
     setSource('');
     await loadPlaylists();
   } catch (err) {
@@ -1333,6 +2077,7 @@ function openPopover(mode, anchor, track) {
     if (view.source) {
       items.push(popoverButton('Back to queue', '', () => {
         closePopover();
+        sourcePanel = 'queue';
         setSource('');
       }));
       if (playlistView) {
@@ -1347,6 +2092,7 @@ function openPopover(mode, anchor, track) {
   ui.popoverList.replaceChildren(...items);
   ui.popoverName.value = '';
   ui.popover.hidden = false;
+  ui.playlistActions.setAttribute('aria-expanded', 'true');
 
   const rect = anchor.getBoundingClientRect();
   const width = ui.popover.offsetWidth;
@@ -1363,6 +2109,7 @@ function openPopover(mode, anchor, track) {
 function closePopover() {
   if (ui.popover.hidden) return;
   ui.popover.hidden = true;
+  ui.playlistActions.setAttribute('aria-expanded', 'false');
   const anchor = popoverState.anchor;
   popoverState.mode = '';
   popoverState.track = null;
@@ -1370,15 +2117,21 @@ function closePopover() {
   if (anchor && document.contains(anchor)) anchor.focus({ preventScroll: true });
 }
 
+function playlistNameError(name) {
+  if (!name) return 'Enter a playlist name.';
+  if (/[\\/:*?"<>|]/.test(name) || name.startsWith('-') || name.startsWith('.')) {
+    return 'Playlist names cannot contain / \\ : * ? " < > | or start with - or .';
+  }
+  return '';
+}
+
 function submitPopover(event) {
   event.preventDefault();
   const name = ui.popoverName.value.trim();
-  if (!name) {
+  const problem = playlistNameError(name);
+  if (problem) {
+    toast(problem, true);
     ui.popoverName.focus();
-    return;
-  }
-  if (/[\\/:*?"<>|]/.test(name) || name.startsWith('-') || name.startsWith('.')) {
-    toast('Playlist names cannot contain / \\ : * ? " < > | or start with - or .', true);
     return;
   }
   const ids = popoverState.mode === 'add'
@@ -1401,6 +2154,500 @@ function coverForTrack(track) {
   return custom || track.cover || (appearance && appearance.fallbackCover) || '';
 }
 
+function canPickDirectory() {
+  return typeof window.showDirectoryPicker === 'function';
+}
+
+function supportsFolderInput() {
+  try {
+    return 'webkitdirectory' in ui.bgFolderInput ||
+      'webkitdirectory' in document.createElement('input');
+  } catch (err) {
+    return false;
+  }
+}
+
+function renderBackdrop() {
+  if (slideshow.active) {
+    if (slideshow.index >= 0 ||
+      ui.backdropImg.classList.contains('is-active') ||
+      ui.backdropNext.classList.contains('is-active')) {
+      ui.backdrop.classList.add('is-set');
+    }
+    return;
+  }
+  clearLayer(ui.backdropNext);
+  if (staticBackdrop.src) {
+    if (ui.backdropImg.getAttribute('src') !== staticBackdrop.src) {
+      ui.backdropImg.src = staticBackdrop.src;
+    }
+    ui.backdropImg.classList.add('is-active');
+    ui.backdrop.classList.add('is-set');
+  } else {
+    ui.backdropImg.classList.remove('is-active');
+    ui.backdropImg.removeAttribute('src');
+    ui.backdrop.classList.remove('is-set');
+  }
+}
+
+function clearLayer(layer) {
+  layer.onload = null;
+  layer.onerror = null;
+  layer.classList.remove('is-active');
+  layer.removeAttribute('src');
+}
+
+function healthyCount() {
+  let count = 0;
+  for (let i = 0; i < slideshow.urls.length; i++) {
+    if (slideshow.urls[i] && !slideshow.broken.has(i)) count++;
+  }
+  return count;
+}
+
+function nextHealthyIndex(after) {
+  const total = slideshow.urls.length;
+  for (let step = 1; step <= total; step++) {
+    const index = (after + step + total) % total;
+    if (slideshow.urls[index] && !slideshow.broken.has(index)) return index;
+  }
+  return -1;
+}
+
+function loadSlideshowInterval() {
+  let raw = null;
+  try { raw = localStorage.getItem('mp-slideshow-interval'); } catch (err) {}
+  slideshow.interval = Slideshow.clampInterval(raw);
+  ui.slideshowInterval.value = String(slideshow.interval);
+  ui.slideshowIntervalValue.textContent = slideshow.interval + 's';
+  const span = Slideshow.INTERVAL_MAX - Slideshow.INTERVAL_MIN;
+  setRangeFill(ui.slideshowInterval, ((slideshow.interval - Slideshow.INTERVAL_MIN) / span) * 100);
+}
+
+function setSlideshowInterval(value, persist) {
+  slideshow.interval = Slideshow.clampInterval(value);
+  ui.slideshowInterval.value = String(slideshow.interval);
+  ui.slideshowIntervalValue.textContent = slideshow.interval + 's';
+  const span = Slideshow.INTERVAL_MAX - Slideshow.INTERVAL_MIN;
+  setRangeFill(ui.slideshowInterval, ((slideshow.interval - Slideshow.INTERVAL_MIN) / span) * 100);
+  if (persist) {
+    try { localStorage.setItem('mp-slideshow-interval', String(slideshow.interval)); } catch (err) {}
+  }
+  if (slideshow.active && !slideshow.loading && healthyCount() > 1) {
+    clearTimeout(slideshow.timer);
+    slideshow.timer = null;
+    scheduleSlideshow();
+  }
+}
+
+function updateSlideshowControls() {
+  const pending = slideshow.pendingReconnect && !slideshow.active;
+  const active = slideshow.active;
+  ui.bgFolder.textContent = canPickDirectory() || supportsFolderInput() ? 'Choose folder' : 'Choose images';
+  ui.bgFolderClear.hidden = !(active || pending);
+  ui.bgFolderClear.textContent = active ? 'Stop' : 'Forget';
+  ui.bgFolderReconnect.hidden = !pending;
+  const remembered = slideshow.scope === 'remembered' && !pending;
+  let scope = 'Session only';
+  if (active && slideshow.scope === 'remembered') scope = 'Remembered on this device';
+  else if (pending) scope = 'Remembered folder';
+  else if (canPickDirectory()) scope = 'Session only';
+  ui.slideshowScope.textContent = scope;
+  ui.slideshowScope.title = scope === 'Session only'
+    ? 'This browser keeps the chosen folder only until the page is reloaded.'
+    : 'The folder is remembered in this browser with permission; reconnect after reloading.';
+  ui.slideshowScope.dataset.scope = remembered || pending ? 'remembered' : 'session';
+}
+
+function renderSlideshowUi() {
+  updateSlideshowControls();
+  const total = slideshow.urls.length;
+  const healthy = healthyCount();
+  const broken = slideshow.broken.size;
+  const name = slideshow.folderName || 'Folder';
+  let text = '';
+  if (slideshow.statusMessage) {
+    text = slideshow.statusMessage;
+  } else if (slideshow.pendingReconnect && !slideshow.active) {
+    text = 'Remembered folder “' + name + '”. Reconnect to allow access again.';
+  } else if (slideshow.active) {
+    if (slideshow.index < 0 && slideshow.loading) {
+      text = 'Loading “' + name + '” · ' + total + (total === 1 ? ' image' : ' images') + '…';
+    } else if (healthy <= 1) {
+      text = '“' + name + '” · ' + healthy + (healthy === 1 ? ' image' : ' images') +
+        ' · slideshow paused' + (broken ? ' (' + broken + ' skipped)' : '');
+    } else {
+      text = '“' + name + '” · ' + (slideshow.index + 1) + ' / ' + total + ' images' +
+        (broken ? ' · ' + broken + ' skipped' : '');
+    }
+  } else {
+    text = 'Choose a folder of images to rotate them behind the player. Nothing is uploaded.' +
+      (canPickDirectory() ? '' : ' Session only: the folder is forgotten when this page reloads.');
+  }
+  ui.slideshowStatus.textContent = text;
+}
+
+function scheduleSlideshow() {
+  clearTimeout(slideshow.timer);
+  slideshow.timer = null;
+  if (!slideshow.active || slideshow.loading) {
+    renderSlideshowUi();
+    return;
+  }
+  if (healthyCount() <= 1) {
+    renderSlideshowUi();
+    return;
+  }
+  const generation = slideshow.generation;
+  slideshow.timer = setTimeout(() => {
+    slideshow.timer = null;
+    if (!slideshow.active || generation !== slideshow.generation) return;
+    const next = nextHealthyIndex(slideshow.index);
+    if (next < 0 || next === slideshow.index) {
+      renderSlideshowUi();
+      return;
+    }
+    showSlide(next, generation);
+  }, slideshow.interval * 1000);
+  renderSlideshowUi();
+}
+
+function cleanupSlideshowLayers() {
+  slideshow.generation++;
+  clearTimeout(slideshow.timer);
+  slideshow.timer = null;
+  for (const url of slideshow.urls) {
+    if (!url) continue;
+    try { URL.revokeObjectURL(url); } catch (err) {}
+  }
+  slideshow.urls = [];
+  slideshow.files = [];
+  slideshow.broken = new Set();
+  slideshow.index = -1;
+  slideshow.loading = false;
+  slideshow.active = false;
+  clearLayer(ui.backdropImg);
+  clearLayer(ui.backdropNext);
+  renderBackdrop();
+}
+
+function showSlide(index, generation) {
+  if (!slideshow.active || generation !== slideshow.generation) return;
+  const url = slideshow.urls[index];
+  if (!url || slideshow.broken.has(index)) {
+    const next = nextHealthyIndex(index);
+    if (next >= 0 && next !== slideshow.index) showSlide(next, generation);
+    else if (slideshow.index < 0) failSlideshow('None of the images in that folder could be shown.');
+    return;
+  }
+  slideshow.loading = true;
+  if (slideshow.index < 0) renderSlideshowUi();
+  const current = ui.backdropImg.classList.contains('is-active')
+    ? ui.backdropImg
+    : (ui.backdropNext.classList.contains('is-active') ? ui.backdropNext : null);
+  const layer = current === ui.backdropImg ? ui.backdropNext : ui.backdropImg;
+  const previous = layer === ui.backdropImg ? ui.backdropNext : ui.backdropImg;
+  layer.onload = () => {
+    if (generation !== slideshow.generation) return;
+    layer.onload = null;
+    layer.onerror = null;
+    previous.classList.remove('is-active');
+    layer.classList.add('is-active');
+    ui.backdrop.classList.add('is-set');
+    slideshow.index = index;
+    slideshow.loading = false;
+    scheduleSlideshow();
+  };
+  layer.onerror = () => {
+    if (generation !== slideshow.generation) return;
+    layer.onload = null;
+    layer.onerror = null;
+    layer.removeAttribute('src');
+    slideshow.broken.add(index);
+    const failedUrl = slideshow.urls[index];
+    if (failedUrl) {
+      try { URL.revokeObjectURL(failedUrl); } catch (err) {}
+      slideshow.urls[index] = null;
+    }
+    const next = nextHealthyIndex(index);
+    if (next < 0) {
+      failSlideshow(slideshow.index >= 0
+        ? 'The remaining images in that folder could not be shown.'
+        : 'None of the images in that folder could be shown.');
+      return;
+    }
+    if (next === slideshow.index) {
+      slideshow.loading = false;
+      if (!slideshow.warnedBroken) {
+        slideshow.warnedBroken = true;
+        toast('Skipped an image that could not be read.', true);
+      }
+      scheduleSlideshow();
+      return;
+    }
+    if (!slideshow.warnedBroken) {
+      slideshow.warnedBroken = true;
+      toast('Skipped an image that could not be read.', true);
+    }
+    showSlide(next, generation);
+  };
+  layer.src = url;
+}
+
+function startSlideshow(files, options) {
+  const opts = options || {};
+  const images = Slideshow.imageFilesFrom(files);
+  if (!images.length) {
+    toast('No images found. Choose JPEG, PNG, WebP, GIF, AVIF, or BMP files.', true);
+    return false;
+  }
+  cleanupSlideshowLayers();
+  slideshow.active = true;
+  slideshow.files = images;
+  slideshow.urls = [];
+  slideshow.broken = new Set();
+  slideshow.index = -1;
+  slideshow.loading = true;
+  slideshow.scope = opts.scope === 'remembered' ? 'remembered' : 'session';
+  slideshow.folderName = opts.folderName || (slideshow.scope === 'remembered' ? 'Folder' : 'Selected images');
+  slideshow.handle = opts.scope === 'remembered' ? (opts.handle || null) : null;
+  slideshow.remembered = slideshow.scope === 'remembered' ? slideshow.handle : null;
+  slideshow.pendingReconnect = false;
+  slideshow.warnedBroken = false;
+  slideshow.statusMessage = '';
+  for (const file of images) {
+    let url = null;
+    try { url = URL.createObjectURL(file); } catch (err) {}
+    slideshow.urls.push(url);
+  }
+  const generation = slideshow.generation;
+  renderSlideshowUi();
+  const first = nextHealthyIndex(-1);
+  if (first < 0) {
+    failSlideshow('None of the images in that folder could be shown.');
+    return false;
+  }
+  showSlide(first, generation);
+  return true;
+}
+
+function stopSlideshow(options) {
+  const opts = options || {};
+  const wasActive = slideshow.active;
+  if (wasActive) {
+    cleanupSlideshowLayers();
+  } else {
+    clearTimeout(slideshow.timer);
+    slideshow.timer = null;
+    slideshow.generation++;
+  }
+  slideshow.active = false;
+  slideshow.scope = 'session';
+  slideshow.folderName = '';
+  slideshow.handle = null;
+  slideshow.remembered = null;
+  slideshow.pendingReconnect = false;
+  slideshow.statusMessage = opts.statusMessage || '';
+  if (!opts.keepRemembered) {
+    Slideshow.clearFolderHandle().catch(() => {});
+  }
+  if (!wasActive) renderBackdrop();
+  renderSlideshowUi();
+}
+
+function failSlideshow(message) {
+  const wasActive = slideshow.active;
+  if (wasActive) cleanupSlideshowLayers();
+  slideshow.active = false;
+  slideshow.scope = 'session';
+  slideshow.folderName = '';
+  slideshow.handle = null;
+  slideshow.remembered = null;
+  slideshow.pendingReconnect = false;
+  slideshow.statusMessage = message || 'Those images could not be shown.';
+  Slideshow.clearFolderHandle().catch(() => {});
+  if (!wasActive) renderBackdrop();
+  renderSlideshowUi();
+  toast(slideshow.statusMessage, true);
+}
+
+async function readImagesFromHandle(handle) {
+  const files = [];
+  if (!handle || typeof handle.values !== 'function') return files;
+  for await (const entry of handle.values()) {
+    if (!entry || entry.kind !== 'file' || typeof entry.getFile !== 'function') continue;
+    try {
+      const file = await entry.getFile();
+      if (Slideshow.isImageFile(file)) files.push(file);
+    } catch (err) {}
+  }
+  return Slideshow.imageFilesFrom(files);
+}
+
+async function startFromHandle(handle, options) {
+  const opts = options || {};
+  let images;
+  try {
+    images = await readImagesFromHandle(handle);
+  } catch (err) {
+    if (opts.remembered) {
+      slideshow.remembered = handle;
+      slideshow.folderName = handle.name || 'Folder';
+      slideshow.scope = 'remembered';
+      slideshow.pendingReconnect = true;
+      slideshow.statusMessage = '';
+      renderSlideshowUi();
+      if (!opts.restoring) toast('Reconnect to allow reading that folder again.', true);
+      return false;
+    }
+    toast(Slideshow.isAbortError(err) ? 'Folder access was cancelled.'
+      : 'Could not read that folder.', true);
+    return false;
+  }
+  if (!images.length) {
+    if (!opts.restoring) toast('No images found in “' + (handle.name || 'that folder') + '”.', true);
+    if (opts.remembered) {
+      slideshow.remembered = null;
+      slideshow.pendingReconnect = false;
+      slideshow.scope = 'session';
+      slideshow.folderName = '';
+      slideshow.statusMessage = 'Remembered folder “' + (handle.name || 'Folder') + '” has no images.';
+      Slideshow.clearFolderHandle().catch(() => {});
+      renderSlideshowUi();
+    }
+    return false;
+  }
+  let remembered = !!opts.remembered;
+  if (opts.save) {
+    try {
+      remembered = await Slideshow.saveFolderHandle(handle);
+    } catch (err) {
+      remembered = false;
+    }
+    if (!remembered) Slideshow.clearFolderHandle().catch(() => {});
+  }
+  const started = startSlideshow(images, {
+    scope: remembered ? 'remembered' : 'session',
+    folderName: handle.name || 'Folder',
+    handle: remembered ? handle : null
+  });
+  if (!started) return false;
+  if (opts.save && !remembered) toast('Slideshow started for this session only.');
+  return true;
+}
+
+async function chooseSlideshowFolder() {
+  if (canPickDirectory()) {
+    let handle = null;
+    try {
+      handle = await window.showDirectoryPicker({ id: 'music-player-background', mode: 'read' });
+    } catch (err) {
+      if (Slideshow.isAbortError(err)) return;
+    }
+    if (handle) {
+      await startFromHandle(handle, { save: true });
+      return;
+    }
+  }
+  if (supportsFolderInput()) {
+    ui.bgFolderInput.click();
+    return;
+  }
+  ui.bgFilesInput.click();
+}
+
+async function restoreRememberedSlideshow() {
+  if (!canPickDirectory()) return;
+  const handle = await Slideshow.loadFolderHandle();
+  if (!handle) return;
+  slideshow.remembered = handle;
+  slideshow.folderName = handle.name || 'Folder';
+  slideshow.scope = 'remembered';
+  let permission = 'prompt';
+  try {
+    if (typeof handle.queryPermission === 'function') {
+      permission = await handle.queryPermission({ mode: 'read' });
+    }
+  } catch (err) {
+    permission = 'prompt';
+  }
+  if (permission === 'granted') {
+    await startFromHandle(handle, { remembered: true, restoring: true });
+    return;
+  }
+  slideshow.pendingReconnect = true;
+  slideshow.statusMessage = '';
+  renderSlideshowUi();
+}
+
+async function reconnectSlideshow() {
+  if (!canPickDirectory()) return;
+  const handle = slideshow.remembered || await Slideshow.loadFolderHandle();
+  if (!handle) {
+    slideshow.pendingReconnect = false;
+    slideshow.remembered = null;
+    slideshow.scope = 'session';
+    renderSlideshowUi();
+    return;
+  }
+  slideshow.remembered = handle;
+  slideshow.folderName = handle.name || 'Folder';
+  let permission = 'denied';
+  try {
+    if (typeof handle.requestPermission === 'function') {
+      permission = await handle.requestPermission({ mode: 'read' });
+    } else {
+      permission = 'granted';
+    }
+  } catch (err) {
+    if (Slideshow.isAbortError(err)) return;
+    permission = 'denied';
+  }
+  if (permission !== 'granted') {
+    slideshow.statusMessage = 'Permission was not granted. Choose the folder again to use it.';
+    renderSlideshowUi();
+    return;
+  }
+  slideshow.statusMessage = '';
+  slideshow.pendingReconnect = false;
+  await startFromHandle(handle, { remembered: true, restoring: true });
+}
+
+function onSlideshowFolderPicked(input) {
+  const list = Array.from(input.files || []);
+  input.value = '';
+  if (!list || !list.length) return;
+  const images = Slideshow.imageFilesFrom(list);
+  if (!images.length) {
+    toast('No images found. Choose JPEG, PNG, WebP, GIF, AVIF, or BMP files.', true);
+    return;
+  }
+  const folderName = Slideshow.folderNameFrom(list) || 'Selected folder';
+  const started = startSlideshow(images, { scope: 'session', folderName, handle: null });
+  if (started) Slideshow.clearFolderHandle().catch(() => {});
+}
+
+function onSlideshowFilesPicked(input) {
+  const list = Array.from(input.files || []);
+  input.value = '';
+  if (!list || !list.length) return;
+  const images = Slideshow.imageFilesFrom(list);
+  if (!images.length) {
+    toast('No images found. Choose JPEG, PNG, WebP, GIF, AVIF, or BMP files.', true);
+    return;
+  }
+  const started = startSlideshow(images, { scope: 'session', folderName: 'Selected images', handle: null });
+  if (started) Slideshow.clearFolderHandle().catch(() => {});
+}
+
+function stopSlideshowFromButton() {
+  if (slideshow.active) {
+    stopSlideshow({ statusMessage: 'Slideshow stopped. Showing the saved backdrop.' });
+  } else {
+    stopSlideshow({ statusMessage: 'Remembered folder forgotten.' });
+  }
+}
+
 function applyAppearance(next) {
   if (!next) return;
   const previous = appearance;
@@ -1413,15 +2660,9 @@ function applyAppearance(next) {
   document.documentElement.dataset.vinyl = next.vinylStyle;
   document.documentElement.style.setProperty('--veil', String(next.shade));
 
-  if (next.background) {
-    if (ui.backdropImg.getAttribute('src') !== next.background) {
-      ui.backdropImg.src = next.background;
-    }
-    ui.backdrop.classList.add('is-set');
-  } else {
-    ui.backdropImg.removeAttribute('src');
-    ui.backdrop.classList.remove('is-set');
-  }
+  staticBackdrop.src = next.background || '';
+  renderBackdrop();
+  renderSlideshowUi();
 
   for (const button of ui.paletteGrid.querySelectorAll('.palette-card')) {
     button.classList.toggle('is-active', Number(button.dataset.palette) === next.palette);
@@ -1492,8 +2733,11 @@ async function loadQueue(force) {
       playlistRevision: Number(data.playlistRevision) || 0,
       truncated: !!data.truncated
     };
+    queueLoaded = true;
     dataVersion++;
     syncLocalTrack();
+    refreshMoodVisibility();
+    renderSourceOptions();
     renderQueue();
     if (snapshot || local.track) updateNowPlaying();
   } catch (err) {
@@ -1565,10 +2809,132 @@ function setRepeat(value) {
   updateNowPlaying();
 }
 
-function setShuffle(value) {
-  local.shuffle = !!value;
-  if (!local.shuffle) local.history = [];
+function setShuffle(value, mode = local.shuffleMode) {
+  const nextMode = validShuffleMode(mode);
+  if (!canUseShuffleMode(nextMode)) return;
+  const usedGenreShuffle = usesGenreShuffle();
+  const wasMood = usesMoodShuffle();
+  if (!value || local.shuffleMode !== nextMode) local.journey = null;
+  if (local.shuffle !== value) local.history = [];
+  local.shuffle = value;
+  local.shuffleMode = nextMode;
+  if (usedGenreShuffle !== usesGenreShuffle() || wasMood !== usesMoodShuffle()) {
+    local.played.clear();
+    local.moodCount = usesMoodShuffle() && local.trackId ? 1 : 0;
+    if (usesGenreShuffle() && !usesMoodShuffle() && local.trackId) local.played.add(local.trackId);
+  }
+  saveSession();
   updateNowPlaying();
+}
+
+function positionSoundDetails() {
+  const anchor = ui.soundToggle.getBoundingClientRect();
+  const width = Math.min(296, window.innerWidth - 24);
+  const top = Math.max(12, anchor.bottom + 8);
+  ui.soundLine.style.left = clamp(anchor.right - width, 12, window.innerWidth - width - 12) + 'px';
+  ui.soundLine.style.top = top + 'px';
+  ui.soundLine.style.maxHeight = Math.max(0, window.innerHeight - top - 12) + 'px';
+}
+
+function displayAudioStats(modeName, enabled) {
+  const track = currentTrack();
+  const label = track && genres.tracks[track.id];
+  const f = label && label.features;
+  const phase = localMode ? currentJourneyPhase() : snapshot && snapshot.journeyPhase;
+  ui.activeMix.textContent = modeName + (phase ? ' · ' + phase : '');
+  ui.activeMix.hidden = !enabled;
+  ui.soundDetails.hidden = !f;
+  ui.soundEmpty.hidden = !!f;
+  if (!f) ui.soundEmpty.textContent = track
+    ? 'No measurements yet. Open Genres to analyze songs.'
+    : 'Select a song to see its details.';
+  if (!f) return;
+  const bpm = Number.isFinite(f.bpm) ? Math.round(f.bpm) + ' BPM' : 'Tempo unknown';
+  ui.soundSummary.textContent = bpm + ' · ' + (f.key || 'Key unknown');
+  ui.soundSummary.setAttribute('aria-label', ui.soundSummary.textContent + ', audio measurements');
+  const percent = value => Number.isFinite(value) ? Math.round(value * 100) + '%' : '—';
+  ui.trackEnergy.textContent = percent(f.energy);
+  ui.trackValence.textContent = percent(f.valence);
+  ui.trackLoudness.textContent = Number.isFinite(f.loudness) ? f.loudness.toFixed(1) + ' LUFS' : '—';
+}
+
+function updateShuffleMenu() {
+  const counts = moodCounts();
+  const threshold = MusicPlayback.MOOD_COOLDOWN + 1;
+  const storedMode = localMode ? local.shuffleMode : validShuffleMode(snapshot && snapshot.shuffleMode);
+  const mode = canUseShuffleMode(storedMode) ? storedMode : 'classic';
+  let showMood = false;
+  let showActivity = false;
+  let hiddenMoods = 0;
+  for (const button of ui.shuffleModeMenu.querySelectorAll('[data-mode]')) {
+    const option = button.dataset.mode;
+    const mood = MusicPlayback.isMoodMode(option);
+    const visible = !mood || !counts || counts[option] >= threshold;
+    button.hidden = !visible;
+    if (mood) {
+      let count = button.querySelector('.mode-count');
+      if (!count) {
+        count = document.createElement('small');
+        count.className = 'mode-count';
+        count.setAttribute('aria-hidden', 'true');
+        button.appendChild(count);
+      }
+      if (visible && counts) {
+        count.textContent = String(counts[option]);
+        count.title = counts[option] + ' preferred tracks';
+      } else {
+        count.textContent = '';
+        count.removeAttribute('title');
+      }
+      if (!visible) hiddenMoods++;
+      else if (option === 'focus' || option === 'gym' || option === 'party') showActivity = true;
+      else showMood = true;
+    }
+    const selected = option === mode;
+    button.setAttribute('aria-pressed', String(selected));
+    if (selected) {
+      const name = button.querySelector('strong').textContent.trim();
+      displayAudioStats(name, localMode ? local.shuffle : !!(snapshot && snapshot.shuffle));
+      const label = 'Shuffle mode, ' + name;
+      ui.shuffleModeBtn.setAttribute('aria-label', label);
+      ui.shuffleModeBtn.title = label;
+    }
+  }
+  for (const heading of ui.shuffleModeMenu.querySelectorAll('.mode-heading')) {
+    if (heading.dataset.group === 'mood') heading.hidden = !showMood;
+    else if (heading.dataset.group === 'activity') heading.hidden = !showActivity;
+  }
+  const unlabeled = localMode ? shuffleUnlabeledCount() : snapshot && snapshot.shuffleUnlabeled;
+  let note = 'Mood estimates guide the order. All songs stay in the mix.';
+  if (genres.running) note = 'Analyzing audio · ' + genres.done + ' / ' + genres.total;
+  else if (genres.featurePending || genres.unclassified) {
+    note = 'For missing measurements, open Genres → Analyze songs.';
+  } else if (unlabeled > 0) {
+    note = 'Songs without a clear genre still play.';
+  }
+  if (hiddenMoods) note += ' Moods need ' + threshold + '+ preferred tracks.';
+  ui.shuffleModeNote.textContent = note;
+}
+
+function positionShuffleMenu() {
+  const menu = ui.shuffleModeMenu;
+  const anchor = ui.shuffleModeBtn.getBoundingClientRect();
+  const width = Math.min(378, window.innerWidth - 24);
+  const above = anchor.top - 20;
+  const below = window.innerHeight - anchor.bottom - 20;
+  menu.style.left = clamp(anchor.left, 12, window.innerWidth - width - 12) + 'px';
+  if (anchor.left > width + 66 && Math.max(above, below) < 530) {
+    // Open beside the transport on a wide screen so every mode fits at once.
+    menu.style.left = (ui.shuffleBtn.getBoundingClientRect().left - width - 10) + 'px';
+    menu.style.bottom = 'auto';
+    menu.style.top = Math.max(12, Math.min(anchor.top - 230, window.innerHeight - 542)) + 'px';
+    menu.style.maxHeight = Math.min(window.innerHeight - 24, 530) + 'px';
+    return;
+  }
+  const showAbove = above >= below;
+  menu.style.top = showAbove ? 'auto' : (anchor.bottom + 8) + 'px';
+  menu.style.bottom = showAbove ? (window.innerHeight - anchor.top + 8) + 'px' : 'auto';
+  menu.style.maxHeight = Math.max(above, below) + 'px';
 }
 
 function cycleRepeat() {
@@ -1665,6 +3031,9 @@ async function uploadImage(path, file, message) {
       body: file
     });
     applyAppearance(data);
+    if (path === '/api/appearance/background' && slideshow.active) {
+      stopSlideshow({ statusMessage: 'Slideshow stopped. Showing the uploaded backdrop.' });
+    }
     toast(message);
   } catch (err) {
     toast(err.message, true);
@@ -1703,8 +3072,7 @@ function closeDrawer() {
 
 function toggleSidebar() {
   collapsed = !collapsed;
-  markSidebarSliding();
-  applySidebar();
+  slideLayout(applySidebar);
   try { localStorage.setItem('mp-sidebar', collapsed ? '1' : '0'); } catch (err) {}
 }
 
@@ -1748,12 +3116,20 @@ function connectEvents() {
     let data = {};
     try { data = JSON.parse(event.data) || {}; } catch (err) {}
     loadPlaylists();
-    if (view.source && (data.changed === view.source)) loadPlaylistView(view.source);
+    if (data.deleted && view.source === data.deleted) {
+      sourcePanel = 'queue';
+      setSource('');
+    } else if (view.source && data.changed === view.source) {
+      loadPlaylistView(view.source);
+    }
   });
+  source.addEventListener('genres', () => loadGenres());
   source.addEventListener('queue-meta', event => {
     try {
       const data = JSON.parse(event.data);
-      if (data && data.playlistRevision !== queue.playlistRevision) loadQueue(true);
+      if (data && data.playlistRevision !== queue.playlistRevision) {
+        loadQueue(true).then(loadGenres).then(renderSourceOptions);
+      }
     } catch (err) {}
   });
   source.onopen = () => setConnection({ connection: 'live' });
@@ -1775,7 +3151,50 @@ function wireEvents() {
   }, { passive: true });
   window.addEventListener('resize', scheduleWindow);
 
-  ui.sourceSelect.addEventListener('change', () => setSource(ui.sourceSelect.value));
+  ui.sourceTabs.addEventListener('click', event => {
+    const tab = event.target.closest('.source-tab');
+    if (tab) selectSourceTab(tab.dataset.panel);
+  });
+  ui.sourceTabs.addEventListener('keydown', onSourceTabsKey);
+  ui.sourceBack.addEventListener('click', () => {
+    sourcePanel = 'queue';
+    setSource('');
+    ui.tabQueue.focus({ preventScroll: true });
+  });
+  ui.playlistSearch.addEventListener('input', renderPlaylistChooser);
+  ui.genreSearch.addEventListener('input', renderGenreChooser);
+  ui.playlistChooser.addEventListener('click', event => {
+    const clear = event.target.closest('.chooser-link');
+    if (clear) {
+      ui.playlistSearch.value = '';
+      renderPlaylistChooser();
+      ui.playlistSearch.focus();
+      return;
+    }
+    const button = event.target.closest('.chooser-item');
+    if (!button || !ui.playlistChooser.contains(button)) return;
+    chooseSource(button.dataset.source);
+  });
+  ui.genreChooser.addEventListener('click', event => {
+    const clear = event.target.closest('.chooser-link');
+    if (clear) {
+      ui.genreSearch.value = '';
+      renderGenreChooser();
+      ui.genreSearch.focus();
+      return;
+    }
+    const button = event.target.closest('.chooser-item');
+    if (!button || !ui.genreChooser.contains(button)) return;
+    chooseSource(button.dataset.source);
+  });
+  ui.playlistNewBtn.setAttribute('aria-expanded', 'false');
+  ui.playlistNewBtn.addEventListener('click', () => {
+    if (ui.playlistNewForm.hidden) openPlaylistForm();
+    else closePlaylistForm(true);
+  });
+  ui.playlistNewCancel.addEventListener('click', () => closePlaylistForm(true));
+  ui.playlistNewForm.addEventListener('submit', submitNewPlaylist);
+  ui.genreRefresh.addEventListener('click', onGenreRefresh);
   ui.sortSelect.addEventListener('change', () => setSort(ui.sortSelect.value));
   ui.sortDir.addEventListener('click', toggleSortDir);
   ui.playlistActions.addEventListener('click', event => {
@@ -1784,6 +3203,7 @@ function wireEvents() {
     else openPopover('manage', ui.playlistActions);
   });
   ui.popoverForm.addEventListener('submit', submitPopover);
+  ui.genreBtn.addEventListener('click', onGenreButton);
   document.addEventListener('pointerdown', event => {
     if (!ui.popover.hidden && !ui.popover.contains(event.target) &&
       !(popoverState.anchor && popoverState.anchor.contains(event.target))) {
@@ -1801,6 +3221,35 @@ function wireEvents() {
     else sendControl('next');
   });
   ui.shuffleBtn.addEventListener('click', toggleShuffle);
+  ui.soundLine.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') positionSoundDetails();
+  });
+  ui.shuffleModeMenu.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') {
+      updateShuffleMenu();
+      positionShuffleMenu();
+    }
+  });
+  ui.shuffleModeMenu.addEventListener('toggle', event => {
+    if (event.newState !== 'open') return;
+    const menu = ui.shuffleModeMenu;
+    const selected = menu.querySelector('[aria-pressed="true"]');
+    menu.scrollTop = selected && selected.offsetTop + selected.offsetHeight > menu.clientHeight
+      ? selected.offsetTop - menu.clientHeight / 2 : 0;
+  });
+  ui.shuffleModeMenu.addEventListener('click', event => {
+    const option = event.target.closest('[data-mode]');
+    if (!option || option.hidden || !canUseShuffleMode(option.dataset.mode)) return;
+    const mode = option.dataset.mode;
+    ui.shuffleModeMenu.hidePopover();
+    ui.shuffleModeBtn.focus();
+    if (localMode) setShuffle(true, mode);
+    else sendControl('shuffleMode', { value: mode });
+  });
+  window.addEventListener('resize', () => {
+    if (ui.soundLine.matches(':popover-open')) positionSoundDetails();
+    if (ui.shuffleModeMenu.matches(':popover-open')) positionShuffleMenu();
+  });
   ui.repeatBtn.addEventListener('click', cycleRepeat);
   ui.muteBtn.addEventListener('click', toggleMute);
 
@@ -1871,8 +3320,20 @@ function wireEvents() {
     updateNowPlaying();
     saveSession();
   });
-  ui.phoneAudio.addEventListener('playing', () => { local.failures = 0; });
+  ui.phoneAudio.addEventListener('playing', () => {
+    local.failures = 0;
+    if (localMode) MusicPlayback.rememberPlay(local.recentPlays, local.trackId);
+  });
   window.addEventListener('pagehide', saveSession);
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) return;
+    clearTimeout(slideshow.timer);
+    slideshow.timer = null;
+    for (const url of slideshow.urls) {
+      if (!url) continue;
+      try { URL.revokeObjectURL(url); } catch (err) {}
+    }
+  });
   ui.phoneAudio.addEventListener('ended', () => {
     if (localMode) localNext('ended');
   });
@@ -1950,6 +3411,12 @@ function wireEvents() {
   ui.bgClear.addEventListener('click', () => {
     clearImage('/api/appearance/background', 'Backdrop cleared');
   });
+  ui.bgFolder.addEventListener('click', chooseSlideshowFolder);
+  ui.bgFolderReconnect.addEventListener('click', reconnectSlideshow);
+  ui.bgFolderClear.addEventListener('click', stopSlideshowFromButton);
+  ui.bgFolderInput.addEventListener('change', () => onSlideshowFolderPicked(ui.bgFolderInput));
+  ui.bgFilesInput.addEventListener('change', () => onSlideshowFilesPicked(ui.bgFilesInput));
+  ui.slideshowInterval.addEventListener('input', () => setSlideshowInterval(ui.slideshowInterval.value, true));
 
   ui.coverUpload.addEventListener('click', () => {
     if (!currentTrack() || !currentTrack().id) {
@@ -1995,6 +3462,7 @@ function wireEvents() {
       return;
     }
     if (event.key === 'Escape') {
+      if (ui.shuffleModeMenu.matches(':popover-open') || ui.soundLine.matches(':popover-open')) return;
       if (!ui.popover.hidden) {
         closePopover();
         return;
@@ -2003,12 +3471,22 @@ function wireEvents() {
         closePhoneDialog();
         return;
       }
-      closeDrawer();
       if (document.activeElement === ui.search) {
         ui.search.value = '';
         renderQueue();
         ui.search.blur();
+        return;
       }
+      if (ui.appearanceDrawer.classList.contains('is-open')) {
+        closeDrawer();
+        return;
+      }
+      if (sourcePanel !== 'queue') {
+        const inNav = !!(event.target.closest && event.target.closest('.source-nav'));
+        closeSourcePanel(inNav);
+        return;
+      }
+      closeDrawer();
       return;
     }
     if (typing || onControl) return;
@@ -2038,11 +3516,16 @@ async function init() {
   let stored = null;
   try { stored = localStorage.getItem('mp-sidebar'); } catch (err) {}
   collapsed = stored === null ? window.innerWidth <= 860 : stored === '1';
+  sourcePanel = 'queue';
   applySidebar();
   updateLibraryBar();
+  loadSlideshowInterval();
+  renderSourceOptions();
+  renderSlideshowUi();
   if (localMode) setLocalVolume(storedLocalVolume(), false);
   if (!touchDevice) ui.phoneAudio.preload = 'metadata';
   updateDeviceUi();
+  updateShuffleMenu();
   wireEvents();
 
   try {
@@ -2052,9 +3535,11 @@ async function init() {
     toast('Could not load appearance settings.', true);
   }
   await loadQueue();
+  await loadGenres();
   await loadPlaylists();
-  if (view.source) loadPlaylistView(view.source);
+  if (view.source && !genreSource(view.source)) loadPlaylistView(view.source);
   connectEvents();
+  restoreRememberedSlideshow().catch(err => console.error(err));
   setInterval(tick, 250);
 }
 

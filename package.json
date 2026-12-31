@@ -22,7 +22,7 @@
     "node": ">=14"
   },
   "scripts": {
-    "test": "node --test web/test/cli.test.js web/test/normalize.test.js web/test/images.test.js web/test/art.test.js web/test/store.test.js web/test/library.test.js web/test/player.test.js web/test/server.test.js web/test/qr.test.js web/test/playback.test.js"
+    "test": "node --test web/test/cli.test.js web/test/normalize.test.js web/test/images.test.js web/test/art.test.js web/test/store.test.js web/test/library.test.js web/test/player.test.js web/test/server.test.js web/test/qr.test.js web/test/playback.test.js web/test/genres.test.js web/test/slideshow.test.js"
   },
   "files": [
     "cli.js",
@@ -31,6 +31,8 @@
     "cli-usage.txt",
     "web/app.js",
     "web/art.js",
+    "web/classify.py",
+    "web/genres.js",
     "web/images.js",
     "web/index.html",
     "web/favicon.svg",
@@ -44,6 +46,7 @@
     "web/qr.js",
     "web/qr-terminal.js",
     "web/server.js",
+    "web/slideshow.js",
     "web/store.js",
     "web/styles.css",
     "web/tags.js"

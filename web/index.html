@@ -15,7 +15,8 @@
 </head>
 <body>
   <div class="backdrop" id="backdrop" aria-hidden="true">
-    <img id="backdropImg" alt="">
+    <img id="backdropImg" class="backdrop-layer" alt="" decoding="async">
+    <img id="backdropNext" class="backdrop-layer" alt="" decoding="async">
   </div>
   <div class="backdrop-veil" aria-hidden="true"></div>
 
@@ -48,28 +49,75 @@
         </div>
 
         <div class="library-bar">
-          <label class="select-wrap source-select">
-            <span class="sr-only">Show</span>
-            <select id="sourceSelect" aria-label="Show queue or playlist">
-              <option value="">Queue</option>
-            </select>
-          </label>
-          <label class="select-wrap sort-select">
-            <span class="sr-only">Sort by</span>
-            <select id="sortSelect" aria-label="Sort by">
-              <option value="queue">Queue order</option>
-              <option value="title">Title</option>
-              <option value="artist">Artist</option>
-              <option value="added">Date added</option>
-            </select>
-          </label>
-          <button class="icon-btn small" id="sortDir" type="button" aria-label="Ascending" title="Ascending">
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 18V6M8 6l-3.5 3.5M8 6l3.5 3.5M14 8h6M14 12h4.5M14 16h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <button class="icon-btn small" id="playlistActions" type="button" aria-label="Playlist actions" title="Playlist actions" aria-haspopup="true">
+          <div class="sort-group">
+            <span class="toolbar-label" aria-hidden="true">Sort</span>
+            <label class="select-wrap sort-select">
+              <span class="sr-only">Sort by</span>
+              <select id="sortSelect" aria-label="Sort by">
+                <option value="queue">Queue order</option>
+                <option value="title">Title</option>
+                <option value="artist">Artist</option>
+                <option value="added">Date added</option>
+              </select>
+            </label>
+            <button class="icon-btn small" id="sortDir" type="button" aria-label="Ascending" title="Ascending">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 18V6M8 6l-3.5 3.5M8 6l3.5 3.5M14 8h6M14 12h4.5M14 16h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          <button class="toolbar-btn" id="playlistActions" type="button" aria-label="Playlist actions" title="Playlist actions" aria-haspopup="dialog" aria-expanded="false">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 17h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <span>Playlist</span>
           </button>
         </div>
+
+        <nav class="source-nav" aria-label="Library views">
+          <div class="source-tabs" id="sourceTabs" role="tablist" aria-label="Browse music">
+            <button class="source-tab" id="tabQueue" type="button" role="tab" data-panel="queue" aria-selected="false">Queue</button>
+            <button class="source-tab" id="tabPlaylists" type="button" role="tab" data-panel="playlists" aria-controls="playlistPanel" aria-selected="false">Playlists <span class="tab-count" id="playlistTabCount">0</span></button>
+            <button class="source-tab" id="tabGenres" type="button" role="tab" data-panel="genres" aria-controls="genrePanel" aria-selected="false">Genres <span class="tab-count" id="genreTabCount">0</span></button>
+          </div>
+          <div class="source-current" id="sourceCurrent">
+            <span class="source-current-label">Showing</span>
+            <span class="source-current-name" id="sourceCurrentName">Queue</span>
+            <button class="source-back" id="sourceBack" type="button" hidden>Back to queue</button>
+          </div>
+
+          <div class="source-panel" id="playlistPanel" role="tabpanel" aria-labelledby="tabPlaylists" hidden>
+            <div class="chooser-head">
+              <div class="chooser-search">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <input id="playlistSearch" type="search" placeholder="Search playlists" aria-label="Search playlists" autocomplete="off" spellcheck="false">
+              </div>
+              <button class="soft-btn chooser-action" id="playlistNewBtn" type="button">New playlist</button>
+            </div>
+            <form class="chooser-form" id="playlistNewForm" autocomplete="off" hidden>
+              <input id="playlistNewName" type="text" maxlength="80" placeholder="Playlist name" aria-label="New playlist name">
+              <button type="submit">Create</button>
+              <button type="button" class="chooser-cancel" id="playlistNewCancel">Cancel</button>
+            </form>
+            <div class="chooser-list" id="playlistChooser" role="group" aria-label="Playlists"></div>
+            <p class="chooser-note" id="playlistNote" hidden></p>
+          </div>
+
+          <div class="source-panel" id="genrePanel" role="tabpanel" aria-labelledby="tabGenres" hidden>
+            <div class="chooser-head">
+              <div class="chooser-search">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <input id="genreSearch" type="search" placeholder="Search genres" aria-label="Search genres" autocomplete="off" spellcheck="false">
+              </div>
+              <button class="soft-btn chooser-action" id="genreRefresh" type="button" aria-label="Refresh genres" title="Refresh genres">Refresh</button>
+            </div>
+            <div class="genre-panel-status" id="genreBar">
+              <div class="genre-status-row">
+                <span id="genreStatus" role="status">Loading genres…</span>
+                <button id="genreBtn" type="button" hidden></button>
+              </div>
+              <div class="genre-progress" id="genreProgress" role="progressbar" aria-label="Genre identification progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><i id="genreProgressBar"></i></div>
+            </div>
+            <div class="chooser-list" id="genreChooser" role="group" aria-label="Genres"></div>
+            <p class="chooser-note" id="genreNote" hidden></p>
+          </div>
+        </nav>
 
         <div class="queue-meta">
           <span id="queueCount">Loading queue…</span>
@@ -109,6 +157,30 @@
           <span class="live-dot" id="liveDot" aria-hidden="true"></span>
           <span>Now playing</span>
         </div>
+        <button class="icon-btn appearance-toggle" id="soundToggle" type="button" aria-label="Track details" title="Track details" popovertarget="soundLine">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 12h2m3-4v8m4-12v16m4-13v10m3-5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="sound-popover" id="soundLine" popover="auto" role="group" aria-label="Track details">
+          <div id="activeMix" hidden></div>
+          <div id="soundDetails" hidden>
+            <div id="soundSummary"></div>
+            <dl class="sound-stats">
+              <div>
+                <dt><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m13 3-8 11h6l-1 7 9-12h-7z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Energy</dt>
+                <dd id="trackEnergy"></dd>
+              </div>
+              <div>
+                <dt><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20.2 5.7a4.5 4.5 0 0 0-6.4 0L12 7.5l-1.8-1.8a4.5 4.5 0 0 0-6.4 6.4l1.8 1.8 6.4 6.4 8.2-8.2a4.5 4.5 0 0 0 0-6.4z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Valence</dt>
+                <dd id="trackValence"></dd>
+              </div>
+              <div>
+                <dt><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4H4zm12-1a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Loudness</dt>
+                <dd id="trackLoudness"></dd>
+              </div>
+            </dl>
+          </div>
+          <p id="soundEmpty" hidden>No track details available.</p>
+        </div>
         <button class="icon-btn appearance-toggle" id="appearanceToggle" type="button" aria-label="Appearance settings" title="Appearance">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.5"/><path d="M12 3.5v2M12 18.5v2M20.5 12h-2M5.5 12h-2M18 6l-1.4 1.4M7.4 16.6L6 18M18 18l-1.4-1.4M7.4 7.4L6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
         </button>
@@ -143,7 +215,7 @@
                 <img class="cover-img" id="coverImg" alt="" decoding="async">
                 <div class="cover-shade" id="coverShade" aria-hidden="true"></div>
                 <div class="label-art" id="labelArt" aria-hidden="true">
-                  <span id="labelInitial">♪</span>
+                  <span id="labelInitial">â™ª</span>
                 </div>
               </div>
               <div class="disc-rim" aria-hidden="true"></div>
@@ -165,9 +237,33 @@
             </div>
 
             <div class="transport">
-              <button class="control-btn toggle" id="shuffleBtn" type="button" aria-label="Shuffle" aria-pressed="false" title="Shuffle">
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h2.5c4.5 0 5.5 10 10 10H20M17 14l3 3-3 3M4 17h2.5c1.5 0 2.7-1.1 3.8-2.5M14 9.5C15 8 16 7 18 7h2M17 4l3 3-3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
+              <div class="shuffle-controls" role="group" aria-label="Shuffle controls">
+                <button class="control-btn toggle" id="shuffleBtn" type="button" aria-label="Shuffle" aria-pressed="false" title="Shuffle">
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h2.5c4.5 0 5.5 10 10 10H20M17 14l3 3-3 3M4 17h2.5c1.5 0 2.7-1.1 3.8-2.5M14 9.5C15 8 16 7 18 7h2M17 4l3 3-3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button class="control-btn shuffle-mode-btn" id="shuffleModeBtn" type="button" popovertarget="shuffleModeMenu" aria-label="Shuffle mode, Classic" title="Shuffle mode, Classic">
+                  <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <div class="shuffle-mode-menu" id="shuffleModeMenu" popover="auto" role="group" aria-label="Shuffle mode" aria-describedby="shuffleModeNote">
+                  <div class="mode-heading">Sequence</div>
+                  <button type="button" data-mode="classic" aria-pressed="true"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7h3c5 0 7 10 12 10h3m-3-3 3 3-3 3M3 17h3c1.5 0 2.7-.9 3.8-2.3m4.4-5.4C15.3 7.9 16.5 7 18 7h3m-3-3 3 3-3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Classic</strong><span>Random order</span></button>
+                  <button type="button" data-mode="flow" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 9c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 15c3 0 3-3 6-3s3 3 6 3 3-3 6-3M3 21c3 0 3-3 6-3s3 3 6 3 3-3 6-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Genre flow</strong><span>Related sounds</span></button>
+                  <button type="button" data-mode="variety" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 4h6v6H4zM17 4v6m-3-3h6M4 17h6m7-3 3 3-3 3-3-3z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Variety</strong><span>Bigger contrasts</span></button>
+                  <button type="button" data-mode="journey" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m3 18 6-9 3 4 4-7 5 12H3zm11-8 2 1 2-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Journey</strong><span>Build, peak, cool down</span></button>
+                  <div class="mode-heading" data-group="mood">Mood</div>
+                  <button type="button" data-mode="sad" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3c-1.5 3-6 7.2-6 11a6 6 0 0 0 12 0c0-3.8-4.5-8-6-11zm-3 12a3 3 0 0 0 3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Sad</strong><span>Ballads and darker styles</span></button>
+                  <button type="button" data-mode="intimate" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 12.5a4.5 4.5 0 1 1 3 4.25m12-5.25a4.5 4.5 0 1 1-3-4.25M9 12h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Intimate</strong><span>Soft and close</span></button>
+                  <button type="button" data-mode="melancholy" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 14a7 7 0 0 1 14 0M3 14h18M6 17h12M9 20h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Melancholy</strong><span>Wistful, bittersweet</span></button>
+                  <button type="button" data-mode="late-night" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20.5 14.2A8.8 8.8 0 0 1 9.8 3.5 8.8 8.8 0 1 0 20.5 14.2zM16 5v4m-2-2h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Late night</strong><span>Low-lit grooves</span></button>
+                  <button type="button" data-mode="chill" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18.5 4.5c.5 7.5-2.2 12.5-8 12.5A4.5 4.5 0 0 1 6 12.5c0-5.8 5-8.5 12.5-8zM4 20l9-9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Chill</strong><span>Laid-back pacing</span></button>
+                  <button type="button" data-mode="energize" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m13 3-8 11h6l-1 7 9-12h-7z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Energize</strong><span>Lift the energy</span></button>
+                  <div class="mode-heading" data-group="activity">Activity</div>
+                  <button type="button" data-mode="focus" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5m10-3a2 2 0 1 1-4 0 2 2 0 0 1 4 0z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Focus</strong><span>Steady and subtle</span></button>
+                  <button type="button" data-mode="gym" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 12h8M3 9v6m18-6v6M5 8h3v8H5zm11 0h3v8h-3z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Gym</strong><span>Driving rhythm</span></button>
+                  <button type="button" data-mode="party" aria-pressed="false"><strong><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M6 6l2 2m8 8 2 2M6 18l2-2m8-8 2-2m-6 4 2 2-2 2-2-2z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Party</strong><span>Bright dance beats</span></button>
+                  <p class="shuffle-mode-note" id="shuffleModeNote" aria-live="polite"></p>
+                </div>
+              </div>
               <button class="control-btn" id="prevBtn" type="button" aria-label="Previous track" title="Previous">
                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 5v14M18 6l-8 6 8 6V6z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
@@ -244,6 +340,25 @@
         <button class="soft-btn ghost" id="bgClear" type="button">Clear</button>
       </div>
       <input type="file" id="bgInput" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+      <div class="slideshow-block">
+        <div class="slideshow-head">
+          <span class="slideshow-title">Local slideshow</span>
+          <span class="slideshow-scope" id="slideshowScope">Session only</span>
+        </div>
+        <div class="upload-row">
+          <button class="soft-btn" id="bgFolder" type="button">Choose folder</button>
+          <button class="soft-btn ghost" id="bgFolderReconnect" type="button" hidden>Reconnect</button>
+          <button class="soft-btn ghost" id="bgFolderClear" type="button" hidden>Stop</button>
+        </div>
+        <input type="file" id="bgFolderInput" webkitdirectory directory multiple hidden>
+        <input type="file" id="bgFilesInput" accept="image/jpeg,image/png,image/webp,image/gif,image/avif,image/bmp" multiple hidden>
+        <p class="slideshow-status" id="slideshowStatus" role="status">Choose a folder of images to rotate them behind the player. Nothing is uploaded.</p>
+        <label class="slider-label" for="slideshowInterval">
+          <span>Slide interval</span>
+          <span id="slideshowIntervalValue">8s</span>
+        </label>
+        <input class="range shade" id="slideshowInterval" type="range" min="2" max="60" step="1" value="8" aria-label="Slide interval in seconds">
+      </div>
       <label class="slider-label" for="shadeRange">
         <span>Dimming</span>
         <span id="shadeValue">72%</span>
@@ -300,6 +415,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/playback.js"></script>
+  <script src="/slideshow.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

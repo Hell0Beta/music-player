@@ -6,9 +6,12 @@ COMMANDS
   music-player build ...       Build a self-contained record-player HTML file
   music-player auto            Build from the media in the current folder
   music-player web ...         Explicit form of the default command
+  music-player genres [folder] Identify genres by listening to the songs
+                               (first run: music-player genres --setup;
+                               more: music-player genres --help)
 
   (music-player-cli is the same program under another name. To open a folder
-  called build, auto or web, write it as ./build.)
+  called build, auto, web or genres, write it as ./build.)
 
 BUILD
   music-player build --name "Song" --artist "Artist" --audio song.mp3

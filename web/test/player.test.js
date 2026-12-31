@@ -26,6 +26,27 @@ test('parseCommand cleans input and rejects bad values', () => {
   }
 });
 
+test('phone remotes can choose a valid mode and keep using boolean shuffle', () => {
+  assert.deepEqual(parseCommand({ action: 'shuffleMode', value: 'chill' }),
+    { action: 'shuffleMode', value: 'chill' });
+  assert.deepEqual(parseCommand({ action: 'shuffle', value: false }),
+    { action: 'shuffle', value: false });
+  assert.throws(() => parseCommand({ action: 'shuffleMode', value: 'speed' }),
+    err => err.status === 400);
+
+  const { player } = link();
+  player.connect('one', 'A');
+  assert.equal(player.state().shuffleMode, 'classic');
+  player.update({ player: 'one', track: ID, shuffle: true, shuffleMode: 'variety', shuffleUnlabeled: 2 });
+  assert.equal(player.state().shuffle, true);
+  assert.equal(player.state().shuffleMode, 'variety');
+  assert.equal(player.state().shuffleUnlabeled, 2);
+  player.update({ player: 'one', track: ID, shuffle: true, shuffleMode: { name: 'flow' } });
+  assert.equal(player.state().shuffle, true);
+  assert.equal(player.state().shuffleMode, 'classic');
+  assert.equal(player.state().shuffleUnlabeled, null);
+});
+
 test('commands need an open PC tab', () => {
   const { player, sent } = link();
   assert.throws(() => player.command({ action: 'play' }), err => err.status === 409);
@@ -54,4 +75,16 @@ test('the tab that starts playing takes over and pauses the other', () => {
   assert.equal(player.disconnect('one', 'A'), true);
   assert.equal(player.open, false);
   assert.equal(player.state().state, 'stopped');
+});
+
+test('phone remote controls new shuffle modes and sees validated journey phases', () => {
+  const { player } = link();
+  player.connect('one', 'A');
+  for (const value of ['late-night','melancholy','focus','gym','party','journey','sad','intimate']) {
+    assert.equal(parseCommand({ action: 'shuffleMode', value }).value, value);
+  }
+  player.update({ player: 'one', track: ID, shuffle: true, shuffleMode: 'journey', journeyPhase: 'Peak' });
+  assert.equal(player.state().journeyPhase, 'Peak');
+  player.update({ player: 'one', track: ID, shuffle: true, shuffleMode: 'journey', journeyPhase: 'junk' });
+  assert.equal(player.state().journeyPhase, '');
 });

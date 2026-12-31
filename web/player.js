@@ -1,5 +1,7 @@
 'use strict';
 
+const { shuffleModes } = require('./playback');
+
 const REPEATS = ['off', 'all', 'one'];
 const SORTS = ['queue', 'title', 'artist', 'added'];
 
@@ -33,6 +35,9 @@ function parseCommand(body) {
     }
     case 'shuffle':
       if (typeof body.value !== 'boolean') throw badRequest('shuffle must be true or false');
+      return { action, value: body.value };
+    case 'shuffleMode':
+      if (!shuffleModes.includes(body.value)) throw badRequest('invalid shuffle mode');
       return { action, value: body.value };
     case 'repeat':
       if (!REPEATS.includes(body.value)) throw badRequest('repeat must be off, all, or one');
@@ -100,6 +105,12 @@ class PlayerLink {
       duration: number(body.duration, 0, Infinity),
       volumePercent: Math.round(number(body.volume, 0, 100)),
       shuffle: body.shuffle === true,
+      shuffleMode: shuffleModes.includes(body.shuffleMode) ? body.shuffleMode : 'classic',
+      journeyPhase: body.shuffleMode === 'journey' && ['Opening', 'Build', 'Peak', 'Cooldown'].includes(body.journeyPhase)
+        ? body.journeyPhase : '',
+      shuffleUnlabeled: Number.isInteger(body.shuffleUnlabeled)
+        ? number(body.shuffleUnlabeled, 0, 1e6)
+        : null,
       repeat: REPEATS.includes(body.repeat) ? body.repeat : 'off',
       index: Math.trunc(number(body.index, 0, 1e6)),
       total: Math.trunc(number(body.total, 0, 1e6)),
@@ -124,7 +135,9 @@ class PlayerLink {
     if (!r || !r.track) {
       return {
         state: 'stopped', track: null, position: 0, duration: 0, seekable: false,
-        volumePercent: r ? r.volumePercent : 100, shuffle: false, repeat: 'off',
+        volumePercent: r ? r.volumePercent : 100, shuffle: r ? r.shuffle : false,
+        shuffleMode: r ? r.shuffleMode : 'classic',
+        shuffleUnlabeled: r ? r.shuffleUnlabeled : null, repeat: 'off',
         index: 0, total: 0, blocked: false
       };
     }
